@@ -64,14 +64,33 @@ class _StatusPageState extends State<StatusPage> {
   @override
   void initState() {
     super.initState();
-    // המצב (מחוברים, מונים) משתנה בלי אירוע, ולכן רענון קבוע.
+    _startTick();
+    // הפטור מחיסכון בסוללה ניתן בחלון של המערכת; חוזרים ממנו כשהמסך
+    // חוזר לחזית, ואז קוראים את המצב מחדש.
+    // PERF-23: טיימר התצוגה של 1Hz רץ רק כשהמסך גלוי.
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        _startTick();
+        _loadSettings();
+      },
+      onInactive: _stopTick,
+      onHide: _stopTick,
+      onPause: _stopTick,
+    );
+    _loadSettings();
+  }
+
+  void _startTick() {
+    if (_tick != null) return;
+    // המצב (מחוברים, מונים) משתנה בלי אירוע, ולכן רענון קבוע — כשהמסך גלוי.
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
     });
-    // הפטור מחיסכון בסוללה ניתן בחלון של המערכת; חוזרים ממנו כשהמסך
-    // חוזר לחזית, ואז קוראים את המצב מחדש.
-    _lifecycle = AppLifecycleListener(onResume: _loadSettings);
-    _loadSettings();
+  }
+
+  void _stopTick() {
+    _tick?.cancel();
+    _tick = null;
   }
 
   Future<void> _loadSettings() async {

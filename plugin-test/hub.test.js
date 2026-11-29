@@ -699,3 +699,59 @@ for (const source of ['carry', 'resync']) {
     assert.deepEqual(booksIn(deskMessages({ sent: box.t.sent.slice(before) })), [], 'שום מנה ישנה אחרי החזרה');
   });
 }
+
+// --- PERF-02 / PERF-04: bounded resources ---------------------------------
+
+test('PERF-02: 1000 local open/close cycles keep the desk at the cap', async () => {
+  const t = setup();
+  await t.hub.setRoom('perf');
+  await t.hub.publishLocalDesk([], {});
+  for (let i = 0; i < 1000; i++) {
+    t.tick(1);
+    await t.hub.publishLocalDesk([{ b: 'book-' + i, i: 0 }], {});
+    t.tick(1);
+    await t.hub.publishLocalDesk([], {});
+  }
+  assert.ok(t.hub._desk.size <= P.MAX_TRACKED_TABS);
+});
+
+test('PERF-02: an open book is never evicted by the cap', async () => {
+  const t = setup();
+  await t.hub.setRoom('perf');
+  await t.hub.publishLocalDesk([], {});
+  t.tick(1);
+  await t.hub.publishLocalDesk([{ b: 'keep', i: 0 }], {});
+  for (let i = 0; i < 200; i++) {
+    t.tick(1);
+    await t.hub.publishLocalDesk([{ b: 'keep', i: 0 }, { b: 'x' + i, i: 0 }], {});
+    t.tick(1);
+    await t.hub.publishLocalDesk([{ b: 'keep', i: 0 }], {});
+  }
+  assert.ok(t.hub._desk.size <= P.MAX_TRACKED_TABS);
+  assert.ok(t.hub._localTabs.has('keep'));
+});
+
+test('PERF-04: finished waits do not accumulate subscriptions on the abort signal', async () => {
+  const t = setup();
+  const abort = new Promise(() => {});
+  const orig = abort.then.bind(abort);
+  let subscribed = 0;
+  abort.then = (...a) => (subscribed++, orig(...a));
+  for (let i = 0; i < 500; i++) {
+    const w = t.hub.waitForChange(25000, abort);
+    t.hub.wake();
+    await w;
+  }
+  assert.equal(subscribed, 1);
+});
+
+test('PERF-04: abort wakes every active wait exactly once', async () => {
+  const t = setup();
+  let fire;
+  const abort = new Promise((r) => (fire = r));
+  let woke = 0;
+  const ws = [1, 2, 3].map(() => t.hub.waitForChange(25000, abort).then(() => woke++));
+  fire();
+  await Promise.all(ws);
+  assert.equal(woke, 3);
+});

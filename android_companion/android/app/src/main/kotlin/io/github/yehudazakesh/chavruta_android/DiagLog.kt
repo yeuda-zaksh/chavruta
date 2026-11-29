@@ -15,14 +15,21 @@ import java.util.Locale
  * המתאם מת, לא קם, או חי ולא נמצא.
  */
 object DiagLog {
+    private const val MAX_BYTES = 256 * 1024L
+    private const val KEEP_CHARS = 64 * 1024
     private val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US)
 
     fun write(context: Context, message: String) {
         try {
             val dir = File(context.filesDir, "Chavruta")
             dir.mkdirs()
-            File(dir, "companion.log")
-                .appendText("[${format.format(Date())}] [אנדרואיד] $message\n")
+            val log = File(dir, "companion.log")
+            // PERF-24: היומן חסום — מעל התקרה נשמר רק הזנב.
+            if (log.length() > MAX_BYTES) {
+                val keep = log.readText().takeLast(KEEP_CHARS)
+                log.writeText(keep.substringAfter("\n", keep))
+            }
+            log.appendText("[${format.format(Date())}] [אנדרואיד] $message\n")
         } catch (e: Exception) {
             // היומן הוא כלי אבחון; כישלון בו אינו נוגע לסנכרון.
         }

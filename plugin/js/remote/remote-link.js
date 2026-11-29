@@ -325,10 +325,15 @@ const RemoteLink = (function () {
     // כשל זמני בתצוגה אינו מוחק מצב שכבר נקרא בהצלחה. ערך חסר אמיתי
     // עדיין מחליף את המטמון, כך שיציאה יזומה משתקפת מיד.
     const displayCache = new Map();
+    // PERF-05: only the fixed display keys are cached - not commands or per-epoch state.
+    const DISPLAY_KEYS = [KEY_CONFIG, KEY_IDENTITY, KEY_STATUS, KEY_HOLDER];
+    function cacheDisplay(key, value) {
+      if (DISPLAY_KEYS.indexOf(key) >= 0) displayCache.set(key, value);
+    }
     async function storageGet(key) {
       try {
         const value = await storageRead(key);
-        displayCache.set(key, value);
+        cacheDisplay(key, value);
         return value;
       } catch (e) {
         if (displayCache.has(key)) return displayCache.get(key);
@@ -348,7 +353,7 @@ const RemoteLink = (function () {
     async function storageSet(key, value) {
       const res = await call('storage.set', { key: key, value: value });
       if (!res || res.success !== true) throw storageError(res, 'השמירה נכשלה');
-      displayCache.set(key, value);
+      cacheDisplay(key, value);
     }
 
     async function storageRemove(key) {
@@ -725,20 +730,57 @@ const RemoteLink = (function () {
       }
     }
 
-    async function writeStatusNow() {
+    // PERF-14: single-flight + dirty. Overlapping requests coalesce into one follow-up.
+    let statusInFlight = null;
+    let statusDirty = false;
+    let lastStatusJson = null;
+    let lastStatusAt = 0;
+    let lastStatusEngine = null;
+
+    function writeStatusNow() {
+      if (statusInFlight) {
+        statusDirty = true;
+        return statusInFlight;
+      }
+      statusInFlight = (async function () {
+        do {
+          statusDirty = false;
+          try {
+            await writeStatusOnce();
+          } catch (e) {
+            // a failed write must never wedge later writes
+          }
+        } while (statusDirty);
+      })().finally(function () {
+        statusInFlight = null;
+      });
+      return statusInFlight;
+    }
+
+    async function writeStatusOnce() {
       const current = engine;
       if (!current || !holding()) return;
+      if (current !== lastStatusEngine) {
+        lastStatusEngine = current;
+        lastStatusJson = null; // a new engine always writes its first status
+      }
       const snapshot = current.hub.snapshot();
       try {
-        await storageSet(KEY_STATUS, {
-          writtenAt: now(),
+        const body = {
           owner: kind(),
           roomHash: current.hub.isPaired ? RemoteProtocol.hashRoomCode(current.hub.roomCode) : null,
           snapshot: snapshot,
-        });
+        };
+        const json = JSON.stringify(body);
+        // Unchanged snapshots are rewritten only often enough to stay "fresh" (< 3 heartbeats).
+        if (json !== lastStatusJson || now() - lastStatusAt >= STATUS_HEARTBEAT_MS - 1000) {
+          const writtenAt = now();
+          await storageSet(KEY_STATUS, Object.assign({ writtenAt: writtenAt }, body));
+          lastStatusJson = json;
+          lastStatusAt = writtenAt;
+        }
         await storageSet(KEY_HOLDER, { kind: kind(), instance: instance, at: now() });
       } catch (e) {
-        // התצוגה תתעדכן בכתיבה הבאה.
       }
     }
 

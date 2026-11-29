@@ -26,6 +26,13 @@ class Native {
     await _channel.invokeMethod<Object?>('setStatus', {'text': text});
   }
 
+  /// PERF-22: נעילת ה-multicast של ה-Wi-Fi — רק כשהמתאם ער. כישלון אינו עוצר דבר.
+  static Future<void> setMulticast(bool enabled) async {
+    try {
+      await _channel.invokeMethod<Object?>('setMulticast', {'enabled': enabled});
+    } catch (_) {}
+  }
+
   /// האם התהליך הוקם בעלייה עם הטלפון. נכון פעם אחת בלבד.
   static Future<bool> launchedAtBoot() async =>
       (await _channel.invokeMethod<bool>('launchedAtBoot')) ?? false;

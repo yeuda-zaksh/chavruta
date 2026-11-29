@@ -14,7 +14,7 @@
 const Link = (function () {
   const MODE_KEY = 'connectionMode';
   const POKE_CHANNEL = 'io.github.yehudazakesh.chavruta:mode-poke';
-  const WATCH_MS = 2000;
+  const WATCH_MS = 5000; // PERF-13: BroadcastChannel pokes are the fast path; this is the fallback
 
   let mode = 'local';
   let watchTimer = null;

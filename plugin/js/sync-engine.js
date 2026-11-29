@@ -20,6 +20,8 @@
 const SyncEngine = (function () {
   /** גלילה מהירה מייצרת שינויי מקום רבים; מדווחים רק על מה שנשאר. */
   const PUBLISH_DEBOUNCE_MS = 700;
+  /** PERF-10: upper bound on location-publish latency during continuous scrolling. */
+  const PUBLISH_MAX_WAIT_MS = 2500;
 
   const RETRY_MIN_MS = 3000;
   const RETRY_MAX_MS = 30000;
@@ -107,8 +109,26 @@ const SyncEngine = (function () {
   /** חתימת השולחן שדווח לאחרונה, כדי לא לדווח את אותה תמונה שוב. */
   let lastDeskKey = null;
 
-  /** האם סקירת שולחן רצה כרגע, כדי ששתיים לא ירוצו זו על גבי זו. */
-  let scanningDesk = false;
+  /** PERF-09: shared in-flight scan (single-flight) + one coalesced follow-up. */
+  let scanning = null;
+  let scanPending = false;
+  let scanPendingForce = false;
+  /** Bumped on owner/engage changes and stop/start: stale async work checks it. */
+  let engineGen = 0;
+  /** Number of completed desk scans (lets callers tell if one ran meanwhile). */
+  let scanEpoch = 0;
+  /** Set by closeByName once it ran its own authoritative scan after closing tabs. */
+  let closeScanFlag = false;
+  /** PERF-08: listener + scanning run only when we own the engine AND are paired. */
+  let engaged = false;
+  let justRepublished = false;
+  /** PERF-12: last active book seen by the listener; in-book scrolling skips desk scans. */
+  let lastListenerBook = null;
+  /** PERF-10: publish scheduling state. */
+  let pendingLocation = null;
+  let publishMaxTimer = null;
+  let publishing = false;
+  let publishAgain = null;
 
   /**
    * ספרים שלא הצלחנו לפתוח כאן (אינם בספרייה). מדווחים אותם למתאם כדי
@@ -192,7 +212,7 @@ const SyncEngine = (function () {
     if (!location) return;
     // מופע שאינו המחזיק אינו מדווח: שני מופעים שידווחו יגרמו לשידור כפול,
     // ואם הלשונית תדווח בזמן שהרקע מנווט — גם למיקום שאינו הנוכחי.
-    if (!owner) return;
+    if (!owner || !engaged) return;
     // כשמקום הלימוד כבוי הדיווח **בכל זאת יוצא**, וההשתקה נעשית במתאם:
     // הוא זה שמפסיק לשדר לרשת, והלשונית ממשיכה להראות "המקום שלי".
     // שתי נקודות החלטה על אותו דבר היו נסתרות זו את זו.
@@ -226,20 +246,53 @@ const SyncEngine = (function () {
     }
   }
 
+  /** PERF-10: serialized publish: one in flight, only the latest location waits. */
+  async function sendPublish(location) {
+    if (publishing) {
+      publishAgain = location;
+      return;
+    }
+    publishing = true;
+    try {
+      await publish(location);
+    } finally {
+      publishing = false;
+      if (publishAgain) {
+        const next = publishAgain;
+        publishAgain = null;
+        sendPublish(next);
+      }
+    }
+  }
+
+  function flushPublish() {
+    if (publishTimer) clearTimeout(publishTimer);
+    if (publishMaxTimer) clearTimeout(publishMaxTimer);
+    publishTimer = null;
+    publishMaxTimer = null;
+    const location = pendingLocation;
+    pendingLocation = null;
+    if (location) sendPublish(location);
+  }
+
   function queuePublish(readerState) {
     const location = toLocation(readerState);
     if (!location) return;
+    pendingLocation = location;
     if (publishTimer) clearTimeout(publishTimer);
-    publishTimer = setTimeout(function () {
-      publishTimer = null;
-      publish(location);
-    }, PUBLISH_DEBOUNCE_MS);
+    publishTimer = setTimeout(flushPublish, PUBLISH_DEBOUNCE_MS);
+    // PERF-10: a debounce alone starves during dense scrolling; maxWait flushes the latest.
+    if (!publishMaxTimer) publishMaxTimer = setTimeout(flushPublish, PUBLISH_MAX_WAIT_MS);
   }
 
   function attachListener() {
     if (listener) return;
     listener = function (payload) {
       queuePublish(payload);
+      const here = toLocation(payload);
+      const book = here ? here.bookId : null;
+      if (book === lastListenerBook) return; // PERF-12: same book, desk structure unchanged
+      lastListenerBook = book;
       // טאב חדש נעשה הטאב הפעיל, ולכן האירוע הזה הוא הרמז המיידי
       // שאוצריא נותנת על פתיחתו — הרבה לפני הסקירה התקופתית.
       queueDeskScan();
@@ -252,6 +305,13 @@ const SyncEngine = (function () {
       clearTimeout(publishTimer);
       publishTimer = null;
     }
+    if (publishMaxTimer) {
+      clearTimeout(publishMaxTimer);
+      publishMaxTimer = null;
+    }
+    pendingLocation = null;
+    publishAgain = null;
+    lastListenerBook = null;
     if (!listener) return;
     Otzaria.off('reader.current_ref_changed', listener);
     listener = null;
@@ -264,11 +324,18 @@ const SyncEngine = (function () {
    * על שינויי מקום כלל, ומופע שקיבל את ההחזקה חייב לדווח את המקום הנוכחי
    * מיד — אחרת המתאם אינו יודע איפה אנחנו עד מעבר הדף הבא.
    */
-  async function setOwner(next) {
-    if (next === owner) return;
+  async function setOwner(next, isPaired) {
+    if (next !== owner) engineGen++;
     owner = next;
-    if (owner) {
+    // PERF-08: an unpaired engine keeps ownership (so pairing is noticed) but does
+    // not listen to the reader, publish, or scan the desk.
+    const want = owner && isPaired === true;
+    if (want === engaged) return;
+    engaged = want;
+    engineGen++;
+    if (want) {
       attachListener();
+      justRepublished = true;
       await republishCurrent();
       startDeskScanning();
     } else {
@@ -288,10 +355,16 @@ const SyncEngine = (function () {
    * מתודה שאינה קיימת אמורה להיכשל מיד, אבל אסור להישען על זה.
    */
   function callWithTimeout(method, args) {
+    let timer = null;
+    const clear = function () {
+      if (timer) clearTimeout(timer);
+    };
+    const call = Promise.resolve(Otzaria.call(method, args || {}));
+    call.then(clear, clear); // PERF-09: no 5s timer left behind after success
     return Promise.race([
-      Otzaria.call(method, args || {}),
+      call,
       new Promise(function (_, reject) {
-        setTimeout(function () {
+        timer = setTimeout(function () {
           // **הכשל מסומן**, כי "אוצריא איחרה" ו"אין מתודה כזאת" נראים
           // כאן זהים לגמרי — וההחלטה שנגזרת מהם הפוכה: על איחור מנסים
           // שוב, ועל מתודה חסרה מוותרים לתמיד. בלי הסימון הזה איחור
@@ -513,10 +586,10 @@ const SyncEngine = (function () {
    * הדיווח הוא תמונת מצב מלאה; מה נפתח, מה נסגר ומה כבר ידוע לחברותא
    * מחושב במתאם. החתימה כאן חוסכת רק את הפנייה עצמה כשלא השתנה כלום.
    */
-  async function scanDesk(force) {
-    if (!owner || scanningDesk) return;
+  async function scanDeskOnce(force) {
+    if (!owner || !engaged) return;
+    const gen = engineGen;
     if (!(await inDeskWorkspace())) return;
-    scanningDesk = true;
     try {
       const books = await readDesk();
       const key = books
@@ -525,6 +598,8 @@ const SyncEngine = (function () {
         })
         .join(' ');
       if (!force && key === lastDeskKey) return;
+      // PERF-09: abandon work that outlived its owner/room/engine generation.
+      if (gen !== engineGen || !owner || !engaged) return;
       await Link.api.publishDesk({
         tabs: books.map(function (t) {
           return { b: t.b, i: t.i };
@@ -536,7 +611,7 @@ const SyncEngine = (function () {
     } catch (e) {
       // המתאם אינו זמין, או שאוצריא לא ענתה. הסריקה הבאה תדווח ממילא.
     } finally {
-      scanningDesk = false;
+      scanEpoch++;
     }
   }
 
@@ -547,6 +622,30 @@ const SyncEngine = (function () {
    * אינה קריאה זולה — היא פותרת מיקום עבור כל טאב פתוח. בלי ההשהיה
    * גלילה רגילה בספר הייתה מייצרת סריקה על כל שורה.
    */
+  /** PERF-09: single-flight; requests during a scan coalesce into one follow-up. */
+  function scanDesk(force) {
+    if (!owner || !engaged) return Promise.resolve();
+    if (scanning) {
+      scanPending = true;
+      if (force) scanPendingForce = true;
+      return scanning;
+    }
+    const run = (async function () {
+      let f = !!force;
+      for (;;) {
+        scanPending = false;
+        scanPendingForce = false;
+        await scanDeskOnce(f);
+        if (!scanPending || !owner || !engaged) break;
+        f = scanPendingForce;
+      }
+    })().then(function () {
+      scanning = null;
+    });
+    scanning = run;
+    return run;
+  }
+
   function queueDeskScan() {
     if (!owner) return;
     if (deskScanTimer) clearTimeout(deskScanTimer);
@@ -678,10 +777,14 @@ const SyncEngine = (function () {
       }
     }
 
+    closeScanFlag = false;
     if (toClose.length > 0) {
       const closed = await closeBooks(toClose);
       changed = closed || changed;
     }
+    // PERF-16: closeByName already ran an authoritative scan after its closes
+    // (opens happened before it), so a second forced scan would be redundant.
+    const closeScanned = toClose.length > 0 && closeScanFlag;
 
     if (changed && before) {
       try {
@@ -697,7 +800,7 @@ const SyncEngine = (function () {
 
     // מדווחים מיד, כדי שהמתאם יידע שהתוכנית בוצעה ולא יציע אותה שוב.
     // גם כשלא נפתח דבר: הדיווח הוא שנושא את `failed`.
-    if (changed || newlyFailed) await scanDesk(true);
+    if ((changed || newlyFailed) && !closeScanned) await scanDesk(true);
   }
 
   /**
@@ -778,6 +881,7 @@ const SyncEngine = (function () {
     if (closed > 0) {
       lastDeskKey = null;
       await scanDesk(true);
+      closeScanFlag = true;
     }
     if (lastError) {
       notifyUser('הסגירה נכשלה: ' + lastError);
@@ -917,7 +1021,7 @@ const SyncEngine = (function () {
         if (typeof state.closePolicy === 'string') {
           closePolicy = state.closePolicy;
         }
-        await setOwner(mine);
+        await setOwner(mine, state.paired === true);
         if (!current(token)) return;
         setStatus({ connected: true, error: null, state: state, owner: mine });
 
@@ -933,7 +1037,9 @@ const SyncEngine = (function () {
         // שלם גם אם הניווט שאחריו ייכשל.
         if (!connected) {
           connected = true;
-          await republishCurrent();
+          // PERF-08: setOwner already republished when it engaged; do not do it twice.
+          if (engaged && !justRepublished) await republishCurrent();
+          justRepublished = false;
           if (!current(token)) return;
         }
 
@@ -954,6 +1060,7 @@ const SyncEngine = (function () {
         }
       } catch (e) {
         connected = false;
+        justRepublished = false; // a reconnect must republish (QA fix)
         if (!current(token)) return;
         setStatus({ connected: false, error: e.message, state: null, owner: owner });
         await sleep(retryDelay);
@@ -1033,6 +1140,9 @@ const SyncEngine = (function () {
       // אחרי הפעלה מחדש, אינו יודע דבר על מה שדיווחנו בעבר.
       connected = false;
       owner = false;
+      engaged = false;
+      justRepublished = false;
+      engineGen++;
       lastSentKey = null;
       missingBook = null;
       lastDeskKey = null;
@@ -1051,6 +1161,8 @@ const SyncEngine = (function () {
     stop: function () {
       running = false;
       connected = false;
+      engaged = false;
+      engineGen++;
       detachListener();
       stopDeskScanning();
       // משחררים את ההחזקה כדי שהמופע האחר ייכנס מיד ולא ימתין עד שהיא

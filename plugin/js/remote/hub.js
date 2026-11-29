@@ -31,6 +31,8 @@ const RemoteHub = (function () {
   const DESK_TOMBSTONE_TTL_MS = 60 * 60 * 1000;
   /** ראו `maxPeers`. */
   const MAX_PEERS = 12;
+  /** PERF-03: cap on per-sender dedup records (kept in sync with Dart `maxSenderRecords`). */
+  const MAX_SENDER_RECORDS = 256;
   /** סימוני פקודות שבוצעו — חסם לזיכרון; ראו [markCommandDone]. */
   const MAX_DONE_COMMANDS = 200;
   /**
@@ -370,6 +372,27 @@ const RemoteHub = (function () {
       return true;
     },
 
+    /**
+     * PERF-02: אוכף את תקרת השולחן גם אחרי כתיבות מקומיות (פתיחה/סגירה/carry).
+     * מפנה רק מצבות (לא פתוחים, לא ספרים שפתוחים כאן), ותחילה פגי-תוקף.
+     */
+    _trimDesk: function () {
+      if (this._desk.size <= P.MAX_TRACKED_TABS) return;
+      const cutoff = this._now() - DESK_TOMBSTONE_TTL_MS;
+      const tombstones = [];
+      for (const [key, entry] of Array.from(this._desk.entries())) {
+        if (entry.open || this._localTabs.has(key)) continue;
+        if (entry.stamp < cutoff) this._desk.delete(key);
+        else tombstones.push(entry);
+      }
+      if (this._desk.size <= P.MAX_TRACKED_TABS) return;
+      tombstones.sort(function (a, b) { return a.stamp - b.stamp; });
+      for (let i = 0; i < tombstones.length && this._desk.size > P.MAX_TRACKED_TABS; i++) {
+        this._desk.delete(tombstones[i].bookId);
+        this._dismissedCloses.delete(tombstones[i].bookId);
+      }
+    },
+
     _nextStamp: function () {
       const wall = this._now();
       this._lastStamp = wall > this._lastStamp ? wall : this._lastStamp + 1;
@@ -402,6 +425,17 @@ const RemoteHub = (function () {
       for (const key of Array.from(this._undeliverable)) {
         if (reported.has(key)) this._undeliverable.delete(key);
       }
+      // PERF-03: bound the failed-books set (ids absent from the desk first, then oldest).
+      const undeliverableCap = P.MAX_TRACKED_TABS * 2;
+      if (this._undeliverable.size > undeliverableCap) {
+        for (const key of Array.from(this._undeliverable)) {
+          if (!this._desk.has(key)) this._undeliverable.delete(key);
+        }
+        for (const key of Array.from(this._undeliverable)) {
+          if (this._undeliverable.size <= undeliverableCap) break;
+          this._undeliverable.delete(key);
+        }
+      }
 
       const previous = new Map(this._localTabs);
       this._localTabs.clear();
@@ -431,6 +465,7 @@ const RemoteHub = (function () {
       operations.forEach(function (op) {
         this._desk.set(op.bookId, op);
       }, this);
+      this._trimDesk();
       if (operations.length > 0) {
         this._remoteSequence++;
         this._wakeWaiters();
@@ -530,6 +565,7 @@ const RemoteHub = (function () {
           this._pendingSave.push(op);
         }
       }, this);
+      this._trimDesk();
       this._remoteSequence++;
       this._wakeWaiters();
       this._changed();
@@ -704,11 +740,16 @@ const RemoteHub = (function () {
         if (duplicate || (older && recent)) return;
       }
       const advances = !last || message.sequence > last.sequence || message.timestampMs > last.timestampMs;
+      this._lastFromSender.delete(senderKey); // re-insert so Map order = recency
       this._lastFromSender.set(senderKey, {
         sequence: advances ? message.sequence : last.sequence,
         timestampMs: advances ? message.timestampMs : last.timestampMs,
         receivedAtMs: now,
       });
+      // PERF-03: cardinality cap independent of the freshness TTL; oldest evicted first.
+      while (this._lastFromSender.size > MAX_SENDER_RECORDS) {
+        this._lastFromSender.delete(this._lastFromSender.keys().next().value);
+      }
 
       if (message.type === P.TYPES.bye) {
         // **השכחה היא שינוי גם כשהמכשיר כבר אינו ברשימה** (פג תוקפו לפני
@@ -837,17 +878,34 @@ const RemoteHub = (function () {
       const self = this;
       return new Promise(function (resolve) {
         let done = false;
+        let abortSet = null;
         const finish = function () {
           if (done) return;
           done = true;
           self._timers.clearTimeout(timer);
           const at = self._waiters.indexOf(finish);
           if (at >= 0) self._waiters.splice(at, 1);
+          if (abortSet) abortSet.delete(finish);
           resolve();
         };
         const timer = self._timers.setTimeout(finish, timeoutMs);
         self._waiters.push(finish);
-        if (abort && typeof abort.then === 'function') abort.then(finish, finish);
+        // PERF-04: one subscription per abort signal (not per wait); finished waits leave the set.
+        if (abort && typeof abort.then === 'function') {
+          if (!self._abortWaiters) self._abortWaiters = new WeakMap();
+          abortSet = self._abortWaiters.get(abort);
+          if (!abortSet) {
+            abortSet = new Set();
+            const set = abortSet;
+            self._abortWaiters.set(abort, set);
+            const fire = function () {
+              Array.from(set).forEach(function (f) { f(); });
+              set.clear();
+            };
+            abort.then(fire, fire);
+          }
+          abortSet.add(finish);
+        }
       });
     },
 

@@ -25,6 +25,8 @@
  *   מי מחובר — זה עניינו של ה-hub, לפי הודעות נוכחות.
  */
 const RelayTransport = (function () {
+  /** PERF-07: תקרת תשובה מצטברת (תווים): 100 הודעות היסטוריה × 8KiB, עם מרווח. */
+  const MAX_RESPONSE_CHARS = 2 * 1024 * 1024;
   /** כמה זמן השרת מחזיק בקשת המתנה. התקרה בשרת היא 25 שניות. */
   const POLL_WAIT_S = 25;
 
@@ -246,7 +248,14 @@ const RelayTransport = (function () {
             }
             continue;
           }
-          if (chunk && typeof chunk.body === 'string') body += chunk.body;
+          if (chunk && typeof chunk.body === 'string') {
+            body += chunk.body;
+            // PERF-07: תקרה לתשובה מצטברת (היסטוריית relay חסומה ל-100 הודעות של 8KiB).
+            if (body.length > MAX_RESPONSE_CHARS) {
+              if (typeof iterator.return === 'function') iterator.return();
+              throw failure('http', 'תשובת השרת גדולה מדי');
+            }
+          }
         }
       } catch (e) {
         if (e && e.kind) throw e;
@@ -286,11 +295,24 @@ const RelayTransport = (function () {
       const farewell = !!(options && options.farewell);
       const code = this._roomCode();
       if (!code || (!this._running && !farewell)) return Promise.resolve(false);
-      const body = RemoteProtocol.encode(message, code);
       const url = this._url(message.roomHash, 'send');
       const gen = this.generation;
+      // PERF-11: a queued-but-not-started location is replaced by a newer one
+      // (stale positions are never broadcast); the superseded send reports success.
+      let slot = null;
+      if (message.type === 'loc' && !farewell) {
+        if (this._queuedLoc && !this._queuedLoc.started) this._queuedLoc.superseded = true;
+        slot = { started: false, superseded: false };
+        this._queuedLoc = slot;
+      }
       const run = function () {
+        if (slot) {
+          if (slot.superseded) return Promise.resolve(true);
+          slot.started = true;
+        }
         if (!farewell && !self._current(gen)) return Promise.resolve(false);
+        // Encoded at send time, so superseded messages cost nothing.
+        const body = RemoteProtocol.encode(message, code);
         let stream = null;
         return self
           ._request(

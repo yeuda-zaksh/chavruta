@@ -427,6 +427,45 @@ void main() {
     });
   });
 
+
+  group('PERF-19/20: עבודה מיותרת ברשת', () {
+    test('PERF-19: מאה שליחות חופפות אחרי תפוגת המטמון מונות פעם אחת', () async {
+      var calls = 0;
+      final transport = LanTransport(
+        roomCodeProvider: () => 'בדיקה',
+        port: 0,
+        addressesProvider: () async {
+          calls++;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return ['192.0.2.1'];
+        },
+      );
+      await transport.start();
+      await _expireRoutesCache();
+      final before = calls;
+      await Future.wait([for (var i = 0; i < 100; i++) transport.send(_message())]);
+      expect(calls - before, 1);
+      await transport.dispose();
+    });
+
+    test('PERF-20: כרטיס שהקישור אליו נכשל אינו נבדק מחדש בכל הודעה', () async {
+      final logs = <String>[];
+      final transport = LanTransport(
+        roomCodeProvider: () => 'בדיקה',
+        port: 0,
+        onLog: logs.add,
+        addressesProvider: () async => ['192.0.2.1'],
+      );
+      await transport.start();
+      for (var i = 0; i < 5; i++) {
+        await transport.send(_message());
+      }
+      expect(transport.isSending('192.0.2.1'), isFalse);
+      expect(transport.debugSenderRetryPending('192.0.2.1'), isTrue);
+      await transport.dispose();
+    });
+  });
+
   group('איפוס מוני האבחון', () {
     /// בלי האיפוס סולם ארבע האבחנות חד-כיווני לכל אורך חיי התהליך:
     /// אחרי דטגרמה אחת ממחשב אחר, האבחנה "השידור יוצא וחוזר אך אין

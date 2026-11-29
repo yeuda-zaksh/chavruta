@@ -167,6 +167,8 @@ const Companion = (function () {
 
   /** סריקה שכבר רצה, אם יש. ראו [discover]. */
   let discovering = null;
+  let missUntil = 0;
+  let missCount = 0;
 
   /**
    * מחפש את המתאם בטווח הפורטים. מחזיר את תשובת `/hello` שלו, או `null`
@@ -180,11 +182,22 @@ const Companion = (function () {
    * שסריקה אחרת בדיוק מצאה, ואז הבקשה שממתינה לה יוצאת אל
    * `http://127.0.0.1:null/`.
    */
-  function discover() {
+  function discover(force) {
     if (discovering) return discovering;
+    // PERF-13: a negative result is remembered briefly (exponential, capped), so
+    // concurrent consumers do not each rescan every port when no companion exists.
+    if (!force && Date.now() < missUntil) return Promise.resolve(null);
     discovering = (async function () {
       try {
-        return await scan();
+        const found = await scan();
+        if (found) {
+          missCount = 0;
+          missUntil = 0;
+        } else {
+          missCount = Math.min(missCount + 1, 4);
+          missUntil = Date.now() + Math.min(2000 * Math.pow(2, missCount - 1), 6000);
+        }
+        return found;
       } finally {
         discovering = null;
       }
@@ -215,6 +228,8 @@ const Companion = (function () {
     /** שוכח את הפורט הידוע, כדי לאלץ חיפוש מחדש. */
     forget: function () {
       port = null;
+      missUntil = 0;
+      missCount = 0;
     },
 
     discover: discover,

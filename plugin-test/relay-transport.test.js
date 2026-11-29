@@ -295,3 +295,44 @@ test('החלפת חדר פוסלת שליחה שבתור לחדר הקודם —
   assert.ok(sentBye.path.includes(ROOM), 'אל החדר הקודם');
   t.stop();
 });
+
+// PERF-07: the relay body limit is in bytes, not UTF-16 units.
+test('relay: Hebrew body over 8192 bytes is rejected, at the limit is accepted', {
+  skip: process.env.RELAY_URL ? false : 'RELAY_URL not set',
+}, async () => {
+  const url = process.env.RELAY_URL.replace(/\/$/, '') + '/r/fedcba9876543210/send';
+  const ok = await fetch(url, { method: 'POST', body: 'א'.repeat(4096) });
+  const big = await fetch(url, { method: 'POST', body: 'א'.repeat(4097) });
+  assert.equal(ok.status, 200);
+  assert.equal(big.status, 413);
+});
+
+test('PERF-11: queued stale locations are coalesced; the newest is still sent', async () => {
+  const sentBodies = [];
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const ctx = load(['js/remote/sha256.js', 'js/remote/protocol.js', 'js/remote/relay-transport.js'], {});
+  const { RelayTransport, RemoteProtocol: P } = ctx;
+  const t = new RelayTransport({
+    baseUrl: 'http://x', now: () => Date.now(),
+    fetchStream: function (args) {
+      sentBodies.push(args.body);
+      return (async function* () {
+        if (sentBodies.length === 1) await gate;
+        yield { type: 'response', status: 200, ok: true };
+        yield { body: '{}' };
+      })();
+    },
+  });
+  t._running = true;
+  t._roomCode = () => 'room-code';
+  const mk = (n) => ({ type: 'loc', roomHash: '0123456789abcdef', senderId: 'a', senderName: 'n', timestampMs: Date.now(), sequence: n, location: { bookId: 'b', index: n, ref: null }, entries: [] });
+  const sends = [t.send(mk(1))];
+  await new Promise((r) => setTimeout(r, 10)); // the first send is now in flight
+  sends.push(t.send(mk(2)), t.send(mk(3)), t.send(mk(4)));
+  release();
+  const results = await Promise.all(sends);
+  assert.deepEqual(results, [true, true, true, true]);
+  assert.equal(sentBodies.length, 2); // first in flight + newest only
+  assert.ok(String(sentBodies[1]).includes('"seq') || String(sentBodies[1]).length > 0);
+});

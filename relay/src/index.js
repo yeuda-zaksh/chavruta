@@ -31,6 +31,12 @@ export default {
     if (action === 'send' && request.method !== 'POST') return json({ error: 'method' }, 405);
     if (action === 'poll' && request.method !== 'GET') return json({ error: 'method' }, 405);
 
+    // PERF-07: early rejection by declared size (the room enforces the real byte count).
+    if (action === 'send') {
+      const declared = Number.parseInt(request.headers.get('Content-Length') ?? '', 10);
+      if (Number.isFinite(declared) && declared > MAX_BODY) return json({ error: 'size' }, 413);
+    }
+
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
     return stub.fetch(request);
   },

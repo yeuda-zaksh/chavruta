@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:chavruta_companion/config.dart';
@@ -244,6 +245,7 @@ class CompanionRunner extends ChangeNotifier {
       await Native.setStatus('ממתין לפורט פנוי');
       return;
     }
+    await Native.setMulticast(false);
     await Native.setStatus('במצב שינה — ממתין לאוצריא');
     log('מצב שינה: ממתין שאוצריא תחפש את המתאם (פעמון על פורט ${_doorbell!.port})');
   }
@@ -324,6 +326,7 @@ class CompanionRunner extends ChangeNotifier {
     _idleTimer = Timer.periodic(_idleCheckInterval, (_) => _checkIdle());
     _retryTimer?.cancel();
     _retryTimer = null;
+    await Native.setMulticast(true);
     await Native.setStatus('ער ומסנכרן');
     log(
       paired
@@ -453,7 +456,21 @@ class CompanionRunner extends ChangeNotifier {
   Future<void> _showPreviousLog(File file) async {
     try {
       if (!await file.exists()) return;
-      final previous = await file.readAsLines();
+      // PERF-24: רק זנב הקובץ נקרא (לא כל 256KB), ושורה שנקטעה בתחילתו נזרקת.
+      final length = await file.length();
+      const tailBytes = 32 * 1024;
+      final raf = await file.open();
+      List<int> bytes;
+      try {
+        final start = length > tailBytes ? length - tailBytes : 0;
+        await raf.setPosition(start);
+        bytes = await raf.read(length - start);
+      } finally {
+        await raf.close();
+      }
+      final text = utf8.decode(bytes, allowMalformed: true);
+      final previous = const LineSplitter().convert(text);
+      if (length > tailBytes && previous.isNotEmpty) previous.removeAt(0);
       if (previous.isEmpty) return;
       final tail = previous.length > _previousLogLines
           ? previous.sublist(previous.length - _previousLogLines)

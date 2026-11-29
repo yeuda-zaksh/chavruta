@@ -108,3 +108,28 @@ test('שמירה שהצליחה מחליפה את המצב', async () => {
   assert.deepEqual(s.order, ['stop']);
   assert.deepEqual(changed, ['remote', 'local']);
 });
+
+test('PERF-13: a missing companion is not rescanned on every request (cooldown), but forget() retries', async () => {
+  const { load: l } = require('./load');
+  let fetches = 0;
+  const { Companion } = l(['js/companion.js'], {
+    Otzaria: {
+      call(method) {
+        if (method === 'storage.get') return Promise.resolve({ success: true, data: null });
+        if (method === 'network.fetchStream') {
+          fetches++;
+          return (async function* () { throw new Error('connection refused'); })();
+        }
+        return Promise.resolve({ success: true });
+      },
+    },
+  });
+  assert.equal(await Companion.discover(), null);
+  const first = fetches;
+  assert.ok(first > 0);
+  for (let i = 0; i < 10; i++) assert.equal(await Companion.discover(), null);
+  assert.equal(fetches, first, 'cooldown must suppress rescans');
+  Companion.forget();
+  assert.equal(await Companion.discover(), null);
+  assert.ok(fetches > first, 'forget() must allow a fresh scan');
+});

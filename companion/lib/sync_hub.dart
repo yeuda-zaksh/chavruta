@@ -49,6 +49,12 @@ const Duration deskTombstoneTtl = Duration(hours: 1);
 /// מייצר אצלנו רשומה **ושידור נוכחות בתשובה**, כלומר יחס הגדלה 1:1.
 const int maxPeers = 12;
 
+/// PERF-03: תקרה על רשומות הסינון לפי שולח (בנוסף ל-TTL); הוותיקה מפונה.
+const int maxSenderRecords = 256;
+
+/// PERF-06: תקרה להמתנות `/events` פעילות במתאם.
+const int maxWaiters = 64;
+
 class PeerInfo {
   PeerInfo({required this.id, required this.name, required this.lastSeenMs});
 
@@ -277,18 +283,37 @@ class SyncHub {
 
   Future<void> start() async {
     await transport.start();
-    _presenceTimer = Timer.periodic(
+    _syncTimers();
+    if (config.isPaired) await _announcePresence();
+  }
+
+  /// PERF-18: שינה אמיתית כשאין זיווג — טיימרי הנוכחות והסנכרון התקופתי
+  /// רצים רק כשיש חדר, ונעצרים ביציאה ממנו (ללא זיווג אין למי לשדר).
+  void _syncTimers() {
+    if (_disposedHub) return;
+    if (!config.isPaired) {
+      _presenceTimer?.cancel();
+      _presenceTimer = null;
+      _deskResyncTimer?.cancel();
+      _deskResyncTimer = null;
+      return;
+    }
+    _presenceTimer ??= Timer.periodic(
       presenceInterval,
       (_) => unawaited(_announcePresence()),
     );
     // תיקון סטייה. ראו [deskResyncInterval] — בלעדיו מנה אבודה אחת
     // משאירה את שני השולחנות שונים לנצח.
-    _deskResyncTimer = Timer.periodic(
+    _deskResyncTimer ??= Timer.periodic(
       deskResyncInterval,
       (_) => unawaited(_resyncDesk()),
     );
-    if (config.isPaired) await _announcePresence();
   }
+
+  bool _disposedHub = false;
+
+  /// לבדיקות: האם טיימרי הרקע פעילים.
+  bool get timersActive => _presenceTimer != null || _deskResyncTimer != null;
 
   /// משדר את השולחן במלואו, כרשת ביטחון נגד מנה שאבדה.
   ///
@@ -313,6 +338,7 @@ class SyncHub {
 
     config.roomCode = normalized;
     await config.save();
+    _syncTimers();
 
     // מצב של חדר אחד לא נשפך לחדר אחר.
     _peers.clear();
@@ -559,6 +585,34 @@ class SyncHub {
     return true;
   }
 
+  /// גדלי המבנים הפנימיים — לבדיקות רגרסיה של משאבים (PERF-29) ולמדידה.
+  int get deskSize => _desk.length;
+  int get undeliverableCount => _undeliverable.length;
+  int get senderRecordCount => _lastFromSender.length;
+  int get waiterCount => _waiters.length;
+
+  /// PERF-02: אוכף את תקרת השולחן גם אחרי כתיבות מקומיות (פתיחה/סגירה/carry).
+  /// מפנה רק מצבות (לא פתוחות, לא ספרים שפתוחים כאן): תחילה פגי-תוקף,
+  /// ואז הוותיקות ביותר.
+  void _trimDesk() {
+    if (_desk.length <= maxTrackedTabs) return;
+    final cutoff = _nowMs - deskTombstoneTtl.inMilliseconds;
+    _desk.removeWhere(
+      (key, entry) =>
+          !entry.open && !_localTabs.containsKey(key) && entry.stamp < cutoff,
+    );
+    if (_desk.length <= maxTrackedTabs) return;
+    final tombstones = [
+      for (final entry in _desk.values)
+        if (!entry.open && !_localTabs.containsKey(entry.key)) entry,
+    ]..sort((a, b) => a.stamp.compareTo(b.stamp));
+    for (final entry in tombstones) {
+      if (_desk.length <= maxTrackedTabs) break;
+      _desk.remove(entry.key);
+      _dismissedCloses.remove(entry.key);
+    }
+  }
+
   /// חותמת חדשה לפעולה שנעשית כאן. ראו [_lastStamp].
   int _nextStamp() {
     final wall = _nowMs;
@@ -609,10 +663,19 @@ class SyncHub {
     Iterable<String> failed = const [],
   }) async {
     _pluginCanClose = canClose;
+    final openedHere = {for (final tab in localTabs) tab.key};
     _undeliverable
       ..addAll(failed)
       // ספר שנפתח בכל זאת (המשתמש הוריד אותו, למשל) חוזר למשחק.
-      ..removeWhere((key) => localTabs.any((tab) => tab.key == key));
+      ..removeWhere(openedHere.contains);
+    // PERF-03: תקרה לסכום הדיווחים — קודם מזהים שאינם בשולחן, אחר כך הוותיקים.
+    const undeliverableCap = maxTrackedTabs * 2;
+    if (_undeliverable.length > undeliverableCap) {
+      _undeliverable.removeWhere((key) => !_desk.containsKey(key));
+      while (_undeliverable.length > undeliverableCap) {
+        _undeliverable.remove(_undeliverable.first);
+      }
+    }
 
     final previous = Map<String, DeskEntry>.from(_localTabs);
     // **כל מה שדווח, גם מעל התקרה.** [_localTabs] נחתך ל-[maxTrackedTabs]
@@ -681,6 +744,7 @@ class SyncHub {
     for (final operation in operations) {
       _desk[operation.key] = operation;
     }
+    _trimDesk();
     if (operations.isNotEmpty) {
       _remoteSequence++;
       _wakeWaiters();
@@ -729,6 +793,7 @@ class SyncHub {
     for (final operation in operations) {
       _desk[operation.key] = operation;
     }
+    _trimDesk();
     _remoteSequence++;
     _wakeWaiters();
     if (config.isPaired) await _sendDesk(operations);
@@ -932,11 +997,15 @@ class SyncHub {
         last == null ||
         message.sequence > last.sequence ||
         message.timestampMs > last.timestampMs;
+    _lastFromSender.remove(senderKey); // re-insert so map order = recency
     _lastFromSender[senderKey] = (
       sequence: advances ? message.sequence : last.sequence,
       timestampMs: advances ? message.timestampMs : last.timestampMs,
       receivedAtMs: _nowMs,
     );
+    while (_lastFromSender.length > maxSenderRecords) {
+      _lastFromSender.remove(_lastFromSender.keys.first);
+    }
 
     if (message.type == SyncMessageType.farewell) {
       if (_peers.remove(message.senderId) != null) _wakeWaiters();
@@ -1036,18 +1105,42 @@ class SyncHub {
 
   /// ממתין לשינוי במצב (עדכון מרוחק או שינוי ברשימת המחוברים), או עד
   /// שיפוג הזמן. כך התוסף מקבל דחיפה כמעט מיידית בלי לתחקר בלופ.
-  Future<void> waitForChange(Duration timeout) {
+  /// PERF-06: [key] — לכל מופע מזוהה לכל היותר המתנה פעילה אחת (החדשה
+  /// מחליפה את הקודמת); [cancelOn] — ניתוק הלקוח משחרר את ההמתנה; ובכל מקרה
+  /// לא יותר מ-[maxWaiters] ממתינים (הוותיק משוחרר ראשון).
+  Future<void> waitForChange(
+    Duration timeout, {
+    String key = '',
+    Future<void>? cancelOn,
+  }) {
     final completer = Completer<void>();
+    if (key.isNotEmpty) {
+      final previous = _keyedWaiters[key];
+      if (previous != null) _release(previous);
+      _keyedWaiters[key] = completer;
+    }
     _waiters.add(completer);
-    final timer = Timer(timeout, () {
-      if (_waiters.remove(completer) && !completer.isCompleted) {
-        completer.complete();
-      }
-    });
+    while (_waiters.length > maxWaiters) {
+      _release(_waiters.first);
+    }
+    final timer = Timer(timeout, () => _release(completer));
+    cancelOn?.then((_) => _release(completer), onError: (_) => _release(completer));
     // הטיימר מבוטל גם כשההמתנה נגמרה מוקדם. בלי זה כל בקשת `/events`
     // שנענתה מיד הייתה משאירה טיימר חי עד תום 25 השניות שלו.
-    return completer.future.whenComplete(timer.cancel);
+    return completer.future.whenComplete(() {
+      timer.cancel();
+      if (key.isNotEmpty && identical(_keyedWaiters[key], completer)) {
+        _keyedWaiters.remove(key);
+      }
+    });
   }
+
+  void _release(Completer<void> completer) {
+    _waiters.remove(completer);
+    if (!completer.isCompleted) completer.complete();
+  }
+
+  final Map<String, Completer<void>> _keyedWaiters = {};
 
   void _wakeWaiters() {
     final pending = List<Completer<void>>.from(_waiters);
@@ -1108,6 +1201,7 @@ class SyncHub {
   }
 
   Future<void> dispose() async {
+    _disposedHub = true;
     _presenceTimer?.cancel();
     _deskResyncTimer?.cancel();
     if (config.isPaired) {

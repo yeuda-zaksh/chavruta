@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:chavruta_companion/config.dart';
 import 'package:chavruta_companion/protocol.dart';
 import 'package:chavruta_companion/sync_hub.dart';
@@ -1242,5 +1244,80 @@ void main() {
     // ובכל זאת כל הספרים יצאו, ולא רק הראשונים.
     final sentBooks = chunks.expand((m) => m.entries).map((e) => e.bookId);
     expect(sentBooks.toSet(), containsAll(names));
+  });
+
+  // --- PERF-02 / PERF-03 / PERF-06 ------------------------------------------
+
+  test('PERF-02: אלף מחזורי פתיחה וסגירה מקומיים אינם מגדילים את השולחן', () async {
+    await hub.start();
+    await hub.publishLocalDesk(const []);
+    for (var i = 0; i < 1000; i++) {
+      now = now.add(const Duration(milliseconds: 2));
+      await hub.publishLocalDesk([
+        DeskEntry(bookId: 'ספר-$i', index: 0, stamp: 0, by: ''),
+      ]);
+      now = now.add(const Duration(milliseconds: 2));
+      await hub.publishLocalDesk(const []);
+    }
+    expect(hub.deskSize, lessThanOrEqualTo(maxTrackedTabs));
+    expect(hub.deskSize, greaterThan(0));
+  });
+
+  test('PERF-03: סכום דיווחי הכישלון חסום', () async {
+    await hub.start();
+    for (var i = 0; i < 100; i++) {
+      await hub.publishLocalDesk(
+        const [],
+        failed: [for (var j = 0; j < 60; j++) 'חסר-$i-$j'],
+      );
+    }
+    expect(hub.undeliverableCount, lessThanOrEqualTo(maxTrackedTabs * 2));
+    expect(hub.undeliverableCount, greaterThan(0));
+  });
+
+  test('PERF-06: המתנה חדשה של אותו מופע משחררת את הקודמת', () async {
+    var first = false;
+    final a = hub
+        .waitForChange(const Duration(seconds: 30), key: 'inst')
+        .then((_) => first = true);
+    await Future<void>.delayed(Duration.zero);
+    expect(first, isFalse);
+    final b = hub.waitForChange(const Duration(milliseconds: 50), key: 'inst');
+    await a;
+    expect(first, isTrue);
+    await b;
+  });
+
+  test('PERF-06: ניתוק הלקוח משחרר את ההמתנה', () async {
+    final disconnected = Completer<void>();
+    final waiting = hub.waitForChange(
+      const Duration(seconds: 30),
+      cancelOn: disconnected.future,
+    );
+    disconnected.complete();
+    await waiting.timeout(const Duration(seconds: 2));
+  });
+
+  test('PERF-06: מספר ההמתנות החופפות חסום', () async {
+    final released = <int>[];
+    for (var i = 0; i < maxWaiters + 10; i++) {
+      hub
+          .waitForChange(const Duration(seconds: 30))
+          .then((_) => released.add(i));
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(released.length, 10);
+    expect(hub.waiterCount, maxWaiters);
+    hub.waitForChange(const Duration(milliseconds: 1));
+  });
+
+  test('PERF-18: בלי זיווג אין טיימרי רקע, והם קמים עם הצטרפות לחדר', () async {
+    await hub.setRoom(null);
+    await hub.start();
+    expect(hub.timersActive, isFalse);
+    await hub.setRoom('חדר חדש');
+    expect(hub.timersActive, isTrue);
+    await hub.setRoom('');
+    expect(hub.timersActive, isFalse);
   });
 }

@@ -7,6 +7,7 @@ import 'package:chavruta_companion/firewall_check.dart';
 import 'package:chavruta_companion/lan_transport.dart';
 import 'package:chavruta_companion/local_api.dart';
 import 'package:chavruta_companion/protocol.dart';
+import 'package:chavruta_companion/single_instance.dart';
 import 'package:chavruta_companion/sync_hub.dart';
 import 'package:chavruta_companion/version.dart';
 
@@ -141,6 +142,14 @@ Future<void> _run(List<String> argv) async {
   _crashLog = log.call;
   log('מתאם חברותא $companionVersion מתחיל');
 
+  // PERF-17: מופע יחיד לתיקיית נתונים, לפני כל פתיחת רשת.
+  final instanceLock = await SingleInstance.acquire(storageDir);
+  if (instanceLock == null) {
+    log('מתאם חברותא אחר כבר רץ על תיקיית הנתונים הזאת — יוצא.');
+    await log.close();
+    exit(1);
+  }
+
   final config = await CompanionConfig.load(storageDir: storageDir);
   if (args.name != null) {
     final trimmed = args.name!.trim();
@@ -206,6 +215,7 @@ Future<void> _run(List<String> argv) async {
     log('נסגר ($reason)');
     await api.dispose();
     await hub.dispose();
+    await instanceLock.release();
     await log.close();
     done.complete();
   }

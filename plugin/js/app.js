@@ -236,8 +236,18 @@
     return trimmed === '' ? '?' : trimmed.charAt(0);
   }
 
+  /** PERF-15: signature of what the peer list shows; identical snapshots do not rebuild the DOM. */
+  let peersKey = null;
+
   function renderPeers(peers, remote) {
     const list = Array.isArray(peers) ? peers : [];
+    const key = JSON.stringify([
+      list.map(function (p) { return [p.id, p.name, p.lastSeenMs]; }),
+      remote && remote.fromId ? [remote.fromId, remote.location] : null,
+      Math.floor(Date.now() / 5000), // relative "seen" text ages with time
+    ]);
+    if (key === peersKey) return;
+    peersKey = key;
     el.peerList.textContent = '';
     el.peerEmpty.classList.toggle('hidden', list.length > 0);
     el.peerCount.classList.toggle('hidden', list.length === 0);
@@ -405,7 +415,30 @@
    * מיציאה והתחברות מחדש. הוא גם הדרך היומיומית לחזור אחרי שעבדתם
    * בשולחן אחר.
    */
-  async function refreshDeskEntry(paired) {
+  let deskEntryRun = null;
+  let deskEntryAgain = null;
+
+  /** PERF-15: single-flight workspace query; a call during a run schedules one fresh follow-up. */
+  function refreshDeskEntry(paired) {
+    if (deskEntryRun) {
+      deskEntryAgain = { paired: paired };
+      return deskEntryRun;
+    }
+    deskEntryRun = (async function () {
+      let arg = paired;
+      for (;;) {
+        await refreshDeskEntryOnce(arg);
+        if (!deskEntryAgain) break;
+        arg = deskEntryAgain.paired;
+        deskEntryAgain = null;
+      }
+    })().then(function () {
+      deskEntryRun = null;
+    });
+    return deskEntryRun;
+  }
+
+  async function refreshDeskEntryOnce(paired) {
     if (!paired) {
       if (el.enterDesk) el.enterDesk.classList.add('hidden');
       clearBanner('desk');
@@ -1108,13 +1141,22 @@
   function startRefreshing() {
     if (refreshTimer) return;
     refresh();
-    refreshTimer = setInterval(refresh, REFRESH_MS);
+    // PERF-15: a hidden page does not poll for display; the sync engine is unaffected.
+    refreshTimer = setInterval(function () {
+      if (!document.hidden) refresh();
+    }, REFRESH_MS);
+    document.addEventListener('visibilitychange', onVisible);
+  }
+
+  function onVisible() {
+    if (!document.hidden) refresh();
   }
 
   function stopRefreshing() {
     if (!refreshTimer) return;
     clearInterval(refreshTimer);
     refreshTimer = null;
+    document.removeEventListener('visibilitychange', onVisible);
   }
 
   // --- פעולות --------------------------------------------------------------

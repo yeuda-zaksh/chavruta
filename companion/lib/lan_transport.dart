@@ -32,6 +32,9 @@ const Duration socketWatchdogInterval = Duration(seconds: 5);
 /// וממילא נפילת סוקט מאפסת את המטמון מיד.
 const Duration targetsCacheTtl = Duration(seconds: 3);
 
+/// PERF-20: הקירור שבין ניסיונות קישור לכרטיס שהקישור אליו נכשל.
+const Duration senderRetryCooldown = Duration(seconds: 10);
+
 /// כמה זמן סוקט חייב להחזיק מעמד כדי שנפילתו תזכה לקימה מיידית.
 ///
 /// סוקט שמת מיד אחרי שקם מלמד שהשידור עצמו הוא שהורג אותו, ואז קימה
@@ -549,9 +552,24 @@ class LanTransport {
   /// במעבר דף, או הלופ שמשדר את מנות השולחן — שתיהן רואות `null`, שתיהן
   /// קושרות סוקט, וההקצאה השנייה מנטרת את הראשון: הוא אינו נסגר לעולם
   /// ומחזיק פורט UDP ומנוי `listen` עד סוף התהליך.
+  /// PERF-20: כרטיס שהקישור אליו נכשל אינו נבדק מחדש בכל הודעה — רק אחרי
+  /// [senderRetryCooldown]. (הכרטיס חוזר לשידור בניסיון הראשון אחרי הקירור.)
+  final Map<String, DateTime> _senderRetryAt = {};
+
+  /// לבדיקות: האם הכרטיס נמצא כרגע בקירור אחרי כשל קישור.
+  bool debugSenderRetryPending(String local) {
+    final at = _senderRetryAt[local];
+    return at != null && DateTime.now().isBefore(at);
+  }
+
   Future<RawDatagramSocket?> _senderFor(String local) {
     final existing = _senders[local];
     if (existing != null) return Future.value(existing);
+    final retryAt = _senderRetryAt[local];
+    if (retryAt != null) {
+      if (DateTime.now().isBefore(retryAt)) return Future.value(null);
+      _senderRetryAt.remove(local);
+    }
     final inFlight = _senderBinds[local];
     if (inFlight != null) return inFlight;
     final started = _bindSender(local);
@@ -579,6 +597,7 @@ class LanTransport {
         },
       );
       _senders[local] = socket;
+      _senderRetryAt.remove(local);
       _senderFailures.remove(local);
       _sendingNow.add(local);
       return socket;
@@ -586,6 +605,7 @@ class LanTransport {
       // הכרטיס אינו מאפשר קישור **כרגע**, ולכן אינו משדר — גם אם בעבר
       // כן היה. ראו [_sendingNow].
       _sendingNow.remove(local);
+      _senderRetryAt[local] = DateTime.now().add(senderRetryCooldown);
       // פעם אחת לכל כתובת, עד שרשימת המסלולים תשתנה. ראו [_senderFailures].
       if (_senderFailures.add(local)) {
         onLog?.call(
@@ -708,9 +728,21 @@ class LanTransport {
     return routes;
   }
 
-  Future<List<BroadcastRoute>> _routes() async {
+  /// PERF-19: refresh אחד בתעופה — שליחות חופפות אחרי תפוגת המטמון חולקות
+  /// מנייה אחת של כרטיסי הרשת במקום מנייה לכל שליחה.
+  Future<List<BroadcastRoute>>? _routesInFlight;
+
+  Future<List<BroadcastRoute>> _routes() {
     final cached = _cachedRoutes;
-    if (cached != null && _targetsAge.elapsed < targetsCacheTtl) return cached;
+    if (cached != null && _targetsAge.elapsed < targetsCacheTtl) {
+      return Future.value(cached);
+    }
+    return _routesInFlight ??= _refreshRoutes().whenComplete(() {
+      _routesInFlight = null;
+    });
+  }
+
+  Future<List<BroadcastRoute>> _refreshRoutes() async {
 
     final addresses = <String>[];
     try {

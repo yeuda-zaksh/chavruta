@@ -44,6 +44,10 @@ object CompanionEngine {
                         CompanionService.setStatus(call.argument<String>("text") ?: "")
                         result.success(true)
                     }
+                    "setMulticast" -> {
+                        CompanionService.setMulticast(call.argument<Boolean>("enabled") == true)
+                        result.success(true)
+                    }
                     "launchedAtBoot" -> result.success(Prefs.takeLaunchedAtBoot())
                     "getStartOnBoot" -> result.success(Prefs.startOnBoot(app))
                     "setStartOnBoot" -> {

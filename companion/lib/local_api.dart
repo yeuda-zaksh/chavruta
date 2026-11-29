@@ -261,7 +261,11 @@ class LocalApi {
     // מחזיק את ההחזקה אך אינו מאזין לשינויי מקום ואינו מדווח כלום. זה
     // בדיוק הרגע הרגיש: מיד אחרי שמופע הרקע נדם והלשונית נכנסה במקומו.
     if (heldBefore && hub.remoteSequence <= since && !hub.hasDeskWork) {
-      await hub.waitForChange(longPollTimeout);
+      await hub.waitForChange(
+        longPollTimeout,
+        key: instance,
+        cancelOn: request.response.done,
+      );
       // **חובה לבדוק את ההחזקה שוב, ולכבד את התוצאה.** ההמתנה כאן ארוכה
       // (25 שניות), ובתוכה מופע הרקע יכול לעלות ולקחת את המנוע. תשובה
       // שאומרת לממתין "ההחזקה שלך" בכל מקרה הייתה משאירה שני מופעים

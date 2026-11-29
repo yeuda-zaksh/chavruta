@@ -51,12 +51,26 @@ class CompanionService : Service() {
         }
         DiagLog.write(this, "שירות החזית עלה")
         instance = this
-        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager?
-        multicastLock = wifi?.createMulticastLock("chavruta")?.apply {
-            setReferenceCounted(false)
-            acquire()
-        }
+        applyMulticast(true)
         CompanionEngine.ensure(applicationContext, "השירות")
+    }
+
+    /**
+     * PERF-22: נעילת ה-multicast מוחזקת רק כשהמתאם ער ומקשיב לרשת. במצב שינה
+     * (רק פעמון loopback) אין קליטה, והנעילה מונעת מה-Wi-Fi לחסוך חשמל.
+     */
+    private fun applyMulticast(enabled: Boolean) {
+        if (enabled) {
+            if (multicastLock?.isHeld == true) return
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager?
+            multicastLock = wifi?.createMulticastLock("chavruta")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } else {
+            multicastLock?.let { if (it.isHeld) it.release() }
+            multicastLock = null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -123,6 +137,11 @@ class CompanionService : Service() {
         private var status = "פועל"
 
         val isRunning: Boolean get() = instance != null
+
+        /** PERF-22: מחזיק/משחרר את נעילת ה-multicast לפי מצב המתאם. */
+        fun setMulticast(enabled: Boolean) {
+            instance?.applyMulticast(enabled)
+        }
 
         fun start(context: Context) {
             // שירות שכבר רץ אינו צריך הפעלה, וקריאה ל-startForegroundService
