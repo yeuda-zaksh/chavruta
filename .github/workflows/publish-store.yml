@@ -1,0 +1,31 @@
+name: Publish to Otzaria store
+
+# שליחה חוזרת לחנות אוצריא של גרסה שכבר שוחררה, בלי בנייה ובלי תג חדש.
+# שימושי כשהשלב "חנות אוצריא — שליחה" ב-release.yml נכשל (למשל בשגיאת רשת).
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'תג או ענף לשליחה (למשל v10)'
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: שליחה לחנות
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: חנות אוצריא — שליחה
+        uses: Otzaria/otzaria-plugin-validator@v1.19.1
+        with:
+          path: plugin
+          fail-on-warnings: 'true'
+          otzaria-user: ${{ secrets.OTZARIA_USER }}
+          otzaria-password: ${{ secrets.OTZARIA_PASSWORD }}
