@@ -18,7 +18,7 @@
 
 #define MyAppName "מתאם חברותא"
 #define MyAppPublisher "יהודה זקש"
-#define MyAppURL "https://github.com/Yehuda-Zakesh/chavruta"
+#define MyAppURL "https://github.com/yeuda-zaksh/chavruta"
 #define MyAppExeName "ChavrutaCompanion.exe"
 #define LanPort "45870"
 

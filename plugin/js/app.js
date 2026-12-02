@@ -1591,7 +1591,7 @@
   on(document.getElementById('downloadAdapter'), 'click', async function () {
     try {
       const res = await Otzaria.call('app.openUrl', {
-        url: 'https://github.com/Yehuda-Zakesh/chavruta/releases/latest',
+        url: 'https://github.com/yeuda-zaksh/chavruta/releases/latest',
       });
       if (!res || !res.success) throw new Error('פתיחת דף ההורדות נכשלה. בדקו את הרשאת פתיחת הקישורים של התוסף.');
     } catch (e) { notifyError(e.message); }
