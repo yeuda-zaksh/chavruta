@@ -232,6 +232,7 @@ jobs:
           files: |
             dist/chavruta-setup-*.exe
             dist/*.otzplugin
+
   # ה-APK נבנה מהתג שנוצר זה עתה, ומצורף לאותו Release
   android:
     name: מתאם לאנדרואיד
