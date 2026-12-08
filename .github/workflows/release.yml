@@ -248,14 +248,24 @@ jobs:
             Write-Output "::warning::אין OTZARIA_USER/OTZARIA_PASSWORD בסודות הריפו — הגרסה לא נשלחה לחנות אוצריא. יש להעלות את ה-.otzplugin מה-Release ידנית."
           }
 
+      # התוסף הוא "תוסף שירות": החנות מסרבת לעדכון ישיר (גם למנהלים), והעדכון
+      # נעשה רק בהגשה לבדיקה מדף ניהול השירות. לכן כישלון כאן אינו מכשיל את
+      # השחרור — ה-Release כבר פורסם, והאנדרואיד תלוי בו — אלא רק מזהיר.
       - name: חנות אוצריא — שליחה
+        id: store
         if: steps.version.outputs.release == 'true'
+        continue-on-error: true
         uses: Otzaria/otzaria-plugin-validator@v1.19.1
         with:
           path: plugin
           fail-on-warnings: 'true'
           otzaria-user: ${{ secrets.OTZARIA_USER }}
           otzaria-password: ${{ secrets.OTZARIA_PASSWORD }}
+
+      - name: חנות אוצריא — סיכום
+        if: steps.store.outcome == 'failure'
+        shell: pwsh
+        run: Write-Output "::warning::השליחה לחנות אוצריא נכשלה. יש להגיש את ה-.otzplugin מה-Release לבדיקה מדף ניהול השירות."
 
   # ה-APK נבנה מהתג שנוצר זה עתה, ומצורף לאותו Release
   android:
