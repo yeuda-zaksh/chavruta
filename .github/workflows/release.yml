@@ -195,7 +195,7 @@ jobs:
           # שם המתקין נושא את הגרסה המוצגת; קובץ ה-otzplugin נשאר בשם ה-SemVer
           # המלא, כדי שיתאים ל-version שבתוך המניפסט שלו.
           $version = $env:VERSION
-          & "$env:MAKENSIS" /V2 "/DMyAppVersion=$env:DISPLAY" "/DMyAppVersionFull=$version" "/DDistDir=$dist" "/DPluginFile=chavruta-$version.otzplugin" "/DLauncherFile=ChavrutaLauncher.exe" installer\chavruta.nsi
+          & "$env:MAKENSIS" /V2 "/DMyAppVersion=$env:DISPLAY" "/DMyAppVersionFull=$version" "/DDistDir=$dist" "/DPluginFile=chavruta-$version.otzplugin" "/DLauncherFile=ChavrutaLauncher.exe" (Join-Path $PWD "installer\chavruta.nsi")
           if ($LASTEXITCODE -ne 0) { throw "makensis נכשל" }
 
       # מה שהחנות עושה: מחלצת את התוסף מהמתקין סטטית ב-7-Zip, בלי להריץ אותו.
