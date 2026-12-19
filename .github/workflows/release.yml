@@ -25,6 +25,9 @@ on:
 
 permissions:
   contents: write
+  # אישור הבנייה של המתקין (actions/attest-build-provenance)
+  id-token: write
+  attestations: write
 
 jobs:
   windows:
@@ -165,18 +168,22 @@ jobs:
         shell: pwsh
         run: ./tool/pack-plugin.ps1 -Output dist
 
-      - name: Inno Setup
+      # NSIS ולא Inno Setup: חנות התוספים של אוצריא מחלצת את התוסף מהמתקין
+      # סטטית ב-7-Zip, והוא אינו פותח מתקיני Inno.
+      - name: NSIS
         shell: pwsh
         run: |
-          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" -Recurse -ErrorAction SilentlyContinue |
-            Select-Object -First 1 -ExpandProperty FullName
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
-            $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" -Recurse -ErrorAction SilentlyContinue |
+          function Find-Makensis {
+            Get-ChildItem "C:\Program Files*\NSIS\makensis.exe" -ErrorAction SilentlyContinue |
               Select-Object -First 1 -ExpandProperty FullName
           }
-          if (-not $iscc) { throw "ISCC.exe לא נמצא" }
-          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $makensis = Find-Makensis
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = Find-Makensis
+          }
+          if (-not $makensis) { throw "makensis.exe לא נמצא" }
+          "MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: המתקין — בנייה
         shell: pwsh
@@ -188,8 +195,38 @@ jobs:
           # שם המתקין נושא את הגרסה המוצגת; קובץ ה-otzplugin נשאר בשם ה-SemVer
           # המלא, כדי שיתאים ל-version שבתוך המניפסט שלו.
           $version = $env:VERSION
-          & "$env:ISCC" "/DMyAppVersion=$env:DISPLAY" "/DDistDir=$dist" "/DPluginFile=chavruta-$version.otzplugin" "/DLauncherFile=ChavrutaLauncher.exe" installer\chavruta.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC נכשל" }
+          & "$env:MAKENSIS" /V2 "/DMyAppVersion=$env:DISPLAY" "/DMyAppVersionFull=$version" "/DDistDir=$dist" "/DPluginFile=chavruta-$version.otzplugin" "/DLauncherFile=ChavrutaLauncher.exe" installer\chavruta.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis נכשל" }
+
+      # מה שהחנות עושה: מחלצת את התוסף מהמתקין סטטית ב-7-Zip, בלי להריץ אותו.
+      # בודקים את זה כאן, כדי שבעיה כזו תיעצר בבנייה ולא בדחיית הגשה.
+      - name: המתקין — בדיקת חילוץ ב-7-Zip
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $setup = Get-ChildItem dist\chavruta-setup-*.exe | Select-Object -First 1
+          $out = Join-Path $env:RUNNER_TEMP 'extracted'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          & 7z x $setup.FullName "-o$out" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip לא הצליח לחלץ את $($setup.Name)" }
+          $found = Get-ChildItem $out -Recurse -Filter "chavruta-$env:VERSION.otzplugin"
+          if (-not $found) {
+            Get-ChildItem $out -Recurse | Select-Object -ExpandProperty FullName
+            throw "התוסף לא נמצא בתוך המתקין שחולץ"
+          }
+          $relative = $found[0].FullName.Substring($out.Length + 1)
+          Write-Host "התוסף בתוך המתקין: $relative"
+          $original = (Get-FileHash "dist\chavruta-$env:VERSION.otzplugin").Hash
+          if ((Get-FileHash $found[0].FullName).Hash -ne $original) {
+            throw "התוסף שבתוך המתקין שונה מקובץ ה-otzplugin שבשחרור"
+          }
+
+      # אישור בנייה, כנדרש בחנות. אם תוסיפו חתימת קוד — היא באה לפני הצעד הזה.
+      - name: המתקין — אישור בנייה
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/chavruta-setup-*.exe
 
       - name: העלאת תוצרים
         uses: actions/upload-artifact@v4

@@ -8,7 +8,7 @@
     2. המשגר  — קימפול ב-MSVC, אם הוא מותקן. בלעדיו המתקין נופל חזרה
                 לרישום המתאם עצמו לעלייה (ואז יש חלון קונסולה).
     3. התוסף  — אריזה ל-.otzplugin דרך אוצריא (שכוללת ולידציית מניפסט ועיצוב).
-    4. המתקין — קימפול chavruta.iss ב-Inno Setup, אם הוא מותקן.
+    4. המתקין — קימפול chavruta.nsi ב-NSIS (makensis), אם הוא מותקן.
 
   הפלט כולו נכתב לתיקיית dist.
 
@@ -162,12 +162,12 @@ else {
 
 # --- 4. המתקין ------------------------------------------------------------
 
-function Find-Iscc {
-  $fromPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+function Find-Makensis {
+  $fromPath = Get-Command makensis.exe -ErrorAction SilentlyContinue
   if ($null -ne $fromPath) { return $fromPath.Source }
   $candidates = @(
-    "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
-    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+    "$env:ProgramFiles\NSIS\makensis.exe",
+    "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
   )
   foreach ($candidate in $candidates) {
     if (Test-Path $candidate) { return $candidate }
@@ -181,21 +181,21 @@ if ($SkipInstaller) {
 }
 else {
   Step "בונה את המתקין"
-  $iscc = Find-Iscc
-  if ($null -eq $iscc) {
-    Write-Warning "Inno Setup (ISCC.exe) לא נמצא — המתקין לא נבנה. התקינו אותו או הריצו עם -SkipInstaller."
+  $makensis = Find-Makensis
+  if ($null -eq $makensis) {
+    Write-Warning "NSIS (makensis.exe) לא נמצא — המתקין לא נבנה. התקינו אותו או הריצו עם -SkipInstaller."
   }
   else {
-    $packed = ""
-    if (Test-Path (Join-Path $distDir $pluginFile)) { $packed = $pluginFile }
+    $defs = @("/DMyAppVersion=$display", "/DMyAppVersionFull=$version", "/DDistDir=$distDir")
 
-    # שם ריק = הקובץ לא נבנה, והמתקין מדלג עליו בעצמו.
-    $launcher = ""
-    if (Test-Path (Join-Path $distDir $launcherFile)) { $launcher = $launcherFile }
+    # הגדרה חסרה = הקובץ לא נבנה, והמתקין מדלג עליו בעצמו.
+    if (Test-Path (Join-Path $distDir $pluginFile)) { $defs += "/DPluginFile=$pluginFile" }
+
+    if (Test-Path (Join-Path $distDir $launcherFile)) { $defs += "/DLauncherFile=$launcherFile" }
     else { Write-Warning "המשגר אינו ב-dist — המתקין ירשום את המתאם עצמו לעלייה, ויהיה חלון קונסולה." }
 
-    & $iscc "/DMyAppVersion=$display" "/DDistDir=$distDir" "/DPluginFile=$packed" "/DLauncherFile=$launcher" (Join-Path $root "installer\chavruta.iss")
-    Assert-LastExitCode "ISCC"
+    & $makensis /V2 @defs (Join-Path $root "installer\chavruta.nsi")
+    Assert-LastExitCode "makensis"
   }
 }
 
