@@ -27,7 +27,19 @@
 ;   LauncherFile      שם קובץ המשגר (אופציונלי)
 
 Unicode true
-SetCompressor /SOLID lzma
+; מצב הדחיסה חשוב לחנות: היא קוראת את רשימת הקבצים של המתקין ב-7-Zip, ודורשת
+; שגודל כל קובץ יהיה ידוע מראש. בדחיסה סולידית 7-Zip אינו יודע את גודל הקובץ
+; האחרון, ולכן ההגשה נדחתה ("לא ניתן לקבוע מראש את גודל התוכן").
+!ifndef CompressMode
+  !define CompressMode "solid"
+!endif
+!if "${CompressMode}" == "solid"
+  SetCompressor /SOLID lzma
+!else if "${CompressMode}" == "store"
+  SetCompress off
+!else
+  SetCompressor lzma
+!endif
 RequestExecutionLevel user
 ManifestDPIAware true
 
@@ -134,7 +146,13 @@ Section "מתאם חברותא (חובה)" SecMain
     File "${DistDir}\${LauncherFile}"
   !endif
   !ifdef PluginFile
+    !ifndef KeepPluginCompressed
+      SetCompress off
+    !endif
     File "${DistDir}\${PluginFile}"
+    SetCompress auto
+    ; קובץ אחרון קטן אחרי התוסף: 7-Zip אינו יודע מראש את גודל הפריט האחרון
+    File "${__FILEDIR__}\..\LICENSE"
   !endif
 
   ; שדרוג ממתקין Inno Setup ישן: מסירים את הרשומה והקבצים שלו, כדי שלא יישארו
@@ -324,6 +342,7 @@ Section "Uninstall"
   Delete "$INSTDIR\chavruta.ico"
   Delete "$INSTDIR\fw-add.cmd"
   Delete "$INSTDIR\fw-remove.cmd"
+  Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\fw.ok"
   Delete "$INSTDIR\fw-removed.ok"
   Delete "$INSTDIR\*.otzplugin"

@@ -217,6 +217,21 @@ jobs:
           }
           $relative = $found[0].FullName.Substring($out.Length + 1)
           Write-Host "התוסף בתוך המתקין: $relative"
+          # החנות קוראת את רשימת הקבצים של 7-Zip ודורשת שגודל התוסף יהיה ידוע
+          # מראש ("לא ניתן לקבוע מראש את גודל התוכן"). 7-Zip אינו יודע את גודל
+          # הפריט האחרון בדחיסה סולידית, ולכן התוסף אסור שיהיה האחרון.
+          $listing = (& 7z l -slt $setup.FullName) -join "`n"
+          $blocks = $listing -split "(?:\r?\n){2,}"
+          $pluginBlock = $blocks | Where-Object { $_ -match "(?m)^Path = .*chavruta-$([regex]::Escape($env:VERSION))\.otzplugin\s*$" } | Select-Object -First 1
+          if (-not $pluginBlock) { throw "התוסף לא מופיע ברשימת הקבצים של 7-Zip" }
+          $sizeMatch = [regex]::Match($pluginBlock, '(?m)^Size = (\d+)\s*$')
+          if (-not $sizeMatch.Success) { throw "גודל התוסף בתוך המתקין אינו ידוע מראש ל-7-Zip" }
+          $expectedSize = (Get-Item "dist\chavruta-$env:VERSION.otzplugin").Length
+          if ([int64]$sizeMatch.Groups[1].Value -ne $expectedSize) { throw "גודל התוסף במתקין ($($sizeMatch.Groups[1].Value)) שונה מגודל הקובץ ($expectedSize)" }
+          Write-Host "גודל התוסף במתקין ידוע מראש: $expectedSize"
+          foreach ($b in $blocks) {
+            if ($b -match '(?m)^Size = \r?$') { Write-Host ("פריט בלי גודל ידוע: " + [regex]::Match($b, '(?m)^Path = (.+)$').Groups[1].Value) }
+          }
           $original = (Get-FileHash "dist\chavruta-$env:VERSION.otzplugin").Hash
           if ((Get-FileHash $found[0].FullName).Hash -ne $original) {
             throw "התוסף שבתוך המתקין שונה מקובץ ה-otzplugin שבשחרור"
