@@ -151,6 +151,8 @@ Section "מתאם חברותא (חובה)" SecMain
     !endif
     File "${DistDir}\${PluginFile}"
     SetCompress auto
+    ; קובץ אחרון קטן אחרי התוסף: 7-Zip אינו יודע מראש את גודל הפריט האחרון
+    File "${__FILEDIR__}\..\LICENSE"
   !endif
 
   ; שדרוג ממתקין Inno Setup ישן: מסירים את הרשומה והקבצים שלו, כדי שלא יישארו
@@ -340,6 +342,7 @@ Section "Uninstall"
   Delete "$INSTDIR\chavruta.ico"
   Delete "$INSTDIR\fw-add.cmd"
   Delete "$INSTDIR\fw-remove.cmd"
+  Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\fw.ok"
   Delete "$INSTDIR\fw-removed.ok"
   Delete "$INSTDIR\*.otzplugin"

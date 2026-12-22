@@ -43,6 +43,9 @@ jobs:
             $sizes = $lst | Where-Object { $_ -like 'Size = *' }
             $missing = ($sizes | Where-Object { $_ -eq 'Size = ' }).Count
             "פריטים: $($paths.Count)  גודל חסר: $missing"
+            $blocks = ($lst -join "`n") -split "`n`n"
+            foreach ($b in $blocks) { if ($b -match '(?m)^Size = \r?$') { "  חסר גודל: " + ([regex]::Match($b,'(?m)^Path = (.+)$').Groups[1].Value) } }
+            foreach ($b in $blocks) { if ($b -match 'chavruta-12\.0\.0\.otzplugin') { "  רשומת התוסף: " + (($b -split "`n" | Where-Object { $_ -match '^(Size|Packed Size|Solid) ' }) -join ' | ') } }
             $out = Join-Path $env:RUNNER_TEMP "x-$($v.n)"
             & 7z x $exe "-o$out" -y | Out-Null
             $f = Get-ChildItem $out -Recurse -Filter $plugin
