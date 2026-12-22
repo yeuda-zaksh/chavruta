@@ -1,0 +1,50 @@
+name: probe
+on:
+  push:
+    branches: ['nsis-probe']
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: probe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          choco install nsis -y --no-progress | Out-Null
+          $mk = (Get-ChildItem "C:\Program Files*\NSIS\makensis.exe" | Select-Object -First 1).FullName
+          $dist = Join-Path $PWD 'dist'
+          New-Item -ItemType Directory $dist | Out-Null
+          # קובץ לדוגמה שדוחס בערך כמו המתאם האמיתי: חצי אקראי, חצי אפסים
+          $rnd = New-Object byte[] 3500000
+          (New-Object System.Random 1).NextBytes($rnd)
+          $zero = New-Object byte[] 3600000
+          [System.IO.File]::WriteAllBytes("$dist\ChavrutaCompanion.exe", $rnd + $zero)
+          $small = New-Object byte[] 27136
+          (New-Object System.Random 2).NextBytes($small)
+          [System.IO.File]::WriteAllBytes("$dist\ChavrutaLauncher.exe", $small)
+          gh release download v12 -p "chavruta-12.0.0.otzplugin" -D $dist --repo ${{ github.repository }}
+          $plugin = "chavruta-12.0.0.otzplugin"
+          $variants = @(
+            @{ n='A-solid-plugin-stored';     d=@('/DCompressMode=solid') },
+            @{ n='B-nonsolid-plugin-stored';  d=@('/DCompressMode=nonsolid') },
+            @{ n='C-store-all';               d=@('/DCompressMode=store') },
+            @{ n='D-nonsolid-all-compressed'; d=@('/DCompressMode=nonsolid','/DKeepPluginCompressed=1') },
+            @{ n='E-solid-all-compressed';    d=@('/DCompressMode=solid','/DKeepPluginCompressed=1') }
+          )
+          foreach ($v in $variants) {
+            Write-Host "=================== $($v.n)"
+            & $mk /V1 "/DMyAppVersion=$($v.n)" "/DDistDir=$dist" "/DPluginFile=$plugin" "/DLauncherFile=ChavrutaLauncher.exe" @($v.d) (Join-Path $PWD 'installer\chavruta.nsi')
+            $exe = "$dist\chavruta-setup-$($v.n).exe"
+            "{0} bytes" -f (Get-Item $exe).Length
+            $lst = & 7z l -slt $exe
+            $paths = $lst | Where-Object { $_ -like 'Path = *' } | Select-Object -Skip 1
+            $sizes = $lst | Where-Object { $_ -like 'Size = *' }
+            $missing = ($sizes | Where-Object { $_ -eq 'Size = ' }).Count
+            "פריטים: $($paths.Count)  גודל חסר: $missing"
+            $out = Join-Path $env:RUNNER_TEMP "x-$($v.n)"
+            & 7z x $exe "-o$out" -y | Out-Null
+            $f = Get-ChildItem $out -Recurse -Filter $plugin
+            if ($f) { "חילוץ: " + $f[0].FullName.Substring($out.Length+1) + "  hash זהה: " + ((Get-FileHash $f[0].FullName).Hash -eq (Get-FileHash "$dist\$plugin").Hash) } else { "חילוץ: התוסף לא נמצא" }
+          }
