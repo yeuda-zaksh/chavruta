@@ -988,4 +988,11 @@ void main() {
       expect((second.json['desk'] as Map)['open'], hasLength(1));
     });
   });
+
+  test('פנייה לטלפון נבדקת, ובלי תמיכה בטלפון נדחית', () async {
+    Future<int> post(Object? body) async =>
+        (await client.request('POST', '/phone', body: body)).status;
+    expect(await post({'enabled': true}), 400);
+    expect(hub.snapshot().containsKey('phone'), isFalse);
+  });
 }

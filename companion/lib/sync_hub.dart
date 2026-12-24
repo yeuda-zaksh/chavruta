@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'config.dart';
 import 'lan_transport.dart';
+import 'phone_link.dart';
 import 'protocol.dart';
 
 /// חלון הזמן שבו מיקום שזהה למיקום שהגיע מהחברותא נחשב "הד" ואינו משודר
@@ -117,10 +118,21 @@ class SyncHub {
   SyncHub({
     required this.config,
     required this.transport,
+    this.phone,
     this.onLog,
     DateTime Function()? clock,
   }) : _now = clock ?? _systemClock {
-    transport.inbound.listen(_handleInbound);
+    transport.inbound.listen((message) {
+      if (!usingPhone) _handleInbound(message);
+    });
+    phone?.inbound.listen((message) {
+      if (usingPhone) _handleInbound(message);
+    });
+    phone?.onPeer = () {
+      if (!config.isPaired) return;
+      unawaited(_announcePresence());
+      unawaited(_broadcastDesk());
+    };
     // הסוקט קם מחדש אחרי נפילה ברשת. בזמן הנפילה החברותא הפסיקה לשמוע
     // אותנו, ולכן מכריזים נוכחות מיד — במקום להמתין עד לפעימה הבאה.
     transport.onRebound = () {
@@ -130,6 +142,35 @@ class SyncHub {
 
   final CompanionConfig config;
   final LanTransport transport;
+
+  /// הסנכרון דרך שיחת טלפון. null = אינו נתמך כאן (אנדרואיד).
+  final PhoneLink? phone;
+
+  /// **דרך אחת בכל רגע.** הודעה שמגיעה בשתי הדרכים הייתה מוחלת פעמיים,
+  /// ובטלפון היא מגיעה באיחור — כלומר מחזירה את הקורא לדף הקודם.
+  bool get usingPhone => config.usePhone && phone != null;
+
+  Future<void> _send(SyncMessage message) async {
+    if (usingPhone) {
+      phone!.send(message);
+    } else {
+      await transport.send(message);
+    }
+  }
+
+  /// מעבר בין הרשת לטלפון. מי שהיה מחובר בדרך הקודמת אינו מחובר בחדשה.
+  Future<void> setUsePhone(bool value) async {
+    if (phone == null || value == config.usePhone) return;
+    if (config.isPaired) await _send(_buildMessage(SyncMessageType.farewell));
+    config.usePhone = value;
+    await config.save();
+    _peers.clear();
+    _lastFromSender.clear();
+    phone!.setEnabled(value);
+    onLog?.call('דרך החיבור: ${value ? "טלפון" : "רשת"}');
+    if (config.isPaired) await _announcePresence();
+    _wakeWaiters();
+  }
   final void Function(String message)? onLog;
 
   /// השעון שלפיו נמדד הזמן כאן. פרמטר ולא `DateTime.now` ישיר, כדי
@@ -283,6 +324,7 @@ class SyncHub {
 
   Future<void> start() async {
     await transport.start();
+    if (config.usePhone) phone?.setEnabled(true);
     _syncTimers();
     if (config.isPaired) await _announcePresence();
   }
@@ -333,7 +375,7 @@ class SyncHub {
     if (normalized == config.roomCode) return;
 
     if (config.isPaired) {
-      await transport.send(_buildMessage(SyncMessageType.farewell));
+      await _send(_buildMessage(SyncMessageType.farewell));
     }
 
     config.roomCode = normalized;
@@ -360,6 +402,7 @@ class SyncHub {
     // מוני האבחון הם של החדר הזה. ראו [LanTransport.resetDiagnostics] —
     // בלעדיו סולם ארבע האבחנות חד-כיווני לכל אורך חיי התהליך.
     transport.resetDiagnostics();
+    phone?.roomChanged();
     _remoteSequence++;
     _wakeWaiters();
 
@@ -471,7 +514,7 @@ class SyncHub {
       return false;
     }
 
-    await transport.send(
+    await _send(
       _buildMessage(SyncMessageType.location, location: location),
     );
     return true;
@@ -853,7 +896,7 @@ class SyncHub {
         bytes += size;
         index++;
       }
-      await transport.send(_buildMessage(SyncMessageType.desk, entries: chunk));
+      await _send(_buildMessage(SyncMessageType.desk, entries: chunk));
     }
   }
 
@@ -917,11 +960,11 @@ class SyncHub {
   }
 
   Future<void> _announcePresence() async {
-    await transport.send(
+    await _send(
       _buildMessage(SyncMessageType.presence, location: _localLocation),
     );
     if (readiness != null && engineOwner != null) {
-      await transport.send(_buildMessage(SyncMessageType.readiness));
+      await _send(_buildMessage(SyncMessageType.readiness));
     }
   }
 
@@ -1159,7 +1202,10 @@ class SyncHub {
       'lanBound': transport.isBound,
       'lanError': transport.lastError,
       'firewallRule': firewallRule,
-      'clockSkewMinutes': transport.clockSkewMinutes,
+      if (phone != null) 'phone': phone!.toJson(),
+      'clockSkewMinutes': usingPhone
+          ? phone!.clockSkewMinutes
+          : transport.clockSkewMinutes,
       // האבחון: מה בכלל מגיע לסוקט, ודרך אילו כרטיסים אנחנו משדרים.
       // ראו את התיעוד ב-`LanTransport.datagramsReceived`.
       'datagramsReceived': transport.datagramsReceived,
@@ -1205,9 +1251,10 @@ class SyncHub {
     _presenceTimer?.cancel();
     _deskResyncTimer?.cancel();
     if (config.isPaired) {
-      await transport.send(_buildMessage(SyncMessageType.farewell));
+      await _send(_buildMessage(SyncMessageType.farewell));
     }
     _wakeWaiters();
+    await phone?.dispose();
     await transport.dispose();
   }
 }

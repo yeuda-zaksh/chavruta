@@ -363,6 +363,16 @@ const Companion = (function () {
       });
     },
 
+    /**
+     * הטלפון שדרכו מסתנכרנים: `{enabled}` בוחר בו, `{dial}` מחייג,
+     * ו-`{action: 'use' | 'hangup' | 'developer'}` פועל על השיחה.
+     */
+    phone: function (body) {
+      return withCompanion(function () {
+        return request('/phone', { method: 'POST', body: body });
+      });
+    },
+
     /** שינוי שם המכשיר כפי שהוא מוצג לחברותא. */
     setName: function (name) {
       return withCompanion(function () {

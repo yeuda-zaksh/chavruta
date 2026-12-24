@@ -6,6 +6,7 @@ import 'package:chavruta_companion/console_window.dart';
 import 'package:chavruta_companion/firewall_check.dart';
 import 'package:chavruta_companion/lan_transport.dart';
 import 'package:chavruta_companion/local_api.dart';
+import 'package:chavruta_companion/phone_link.dart';
 import 'package:chavruta_companion/protocol.dart';
 import 'package:chavruta_companion/single_instance.dart';
 import 'package:chavruta_companion/sync_hub.dart';
@@ -166,7 +167,17 @@ Future<void> _run(List<String> argv) async {
     roomCodeProvider: () => config.roomCode,
     onLog: log,
   );
-  final hub = SyncHub(config: config, transport: transport, onLog: log);
+  final phone = PhoneLink(
+    roomCodeProvider: () => config.roomCode,
+    deviceId: config.deviceId,
+    onLog: log,
+  );
+  final hub = SyncHub(
+    config: config,
+    transport: transport,
+    phone: phone,
+    onLog: log,
+  );
   final api = LocalApi(hub: hub, version: companionVersion, onLog: log);
 
   // ה-API המקומי הוא הדבר היחיד שבלעדיו המתאם חסר תועלת: בלי ערוץ אל

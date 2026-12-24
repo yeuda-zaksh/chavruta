@@ -133,3 +133,11 @@ test('PERF-13: a missing companion is not rescanned on every request (cooldown),
   assert.equal(await Companion.discover(), null);
   assert.ok(fetches > first, 'forget() must allow a fresh scan');
 });
+
+test('טלפון הוא דרך חיבור שנשמרת, והיא עוברת במתאם', async () => {
+  const s = setup();
+  await s.ctx.Link.setMode('phone');
+  assert.equal(s.storage.get('connectionMode'), 'phone');
+  assert.equal(s.ctx.Link.mode, 'phone');
+  assert.equal(s.ctx.Link.api.name, 'companion');
+});

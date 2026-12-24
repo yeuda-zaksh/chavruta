@@ -738,6 +738,79 @@
       ' · ' + seen + resets;
   }
 
+  // --- החיבור דרך הטלפון ---------------------------------------------------
+
+  const PHONE_KEY = 'phoneNumber';
+  const phoneNumber = document.getElementById('phoneNumber');
+  let phoneKey = '';
+
+  function renderPhone(state) {
+    if (Link.mode !== 'phone') return;
+    const view = PhoneView.describe(state);
+    const key = JSON.stringify(view);
+    if (key === phoneKey) return;
+    phoneKey = key;
+    document.getElementById('phoneTitle').textContent = view.title;
+    document.getElementById('phoneText').textContent = view.text;
+    document.getElementById('phoneCard').dataset.kind = view.kind;
+    document.getElementById('phoneDial').classList.toggle('hidden', view.actions.indexOf('dial') < 0);
+    const actions = document.getElementById('phoneActions');
+    actions.textContent = '';
+    view.actions.forEach(function (action) {
+      if (action === 'dial') return;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn ' + (action === 'hangup' ? 'btn-ghost' : 'btn-primary');
+      button.textContent = action === 'use' && view.useLabel || PhoneView.labels[action];
+      button.addEventListener('click', function () { phoneCommand(button, { action: action }); });
+      actions.appendChild(button);
+    });
+  }
+
+  async function phoneCommand(button, body) {
+    button.disabled = true;
+    try {
+      await Companion.phone(body);
+      await refresh();
+    } catch (e) {
+      notifyError('הפעולה בטלפון נכשלה: ' + (e && e.message ? e.message : ''));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function dialPartner() {
+    const number = PhoneView.cleanNumber(phoneNumber.value);
+    if (number === '') {
+      notifyError('הקלידו את מספר הטלפון של החברותא, בספרות בלבד.');
+      phoneNumber.focus();
+      return;
+    }
+    // המספר נשמר כאן בלבד, כדי שבפעם הבאה תספיק לחיצה אחת.
+    Otzaria.call('storage.set', { key: PHONE_KEY, value: number }).catch(function () {});
+    await phoneCommand(document.getElementById('phoneDialButton'), { dial: number });
+  }
+
+  async function loadPhoneNumber() {
+    try {
+      const stored = await Otzaria.call('storage.get', { key: PHONE_KEY });
+      if (stored && stored.success && typeof stored.data === 'string' && phoneNumber.value === '') {
+        phoneNumber.value = stored.data;
+      }
+    } catch (e) {
+      // אין מספר שמור — השדה נשאר ריק.
+    }
+  }
+
+  /** המתאם זוכר אם הוא מחזיק בטלפון; הבחירה שבתוסף היא הקובעת. */
+  async function assertPhone(state) {
+    if (Link.mode === 'remote' || !state.phone) return false;
+    const wanted = Link.mode === 'phone';
+    if (state.phone.enabled === wanted) return false;
+    await Companion.phone({ enabled: wanted });
+    return true;
+  }
+
   /**
    * מציג את מה ששייך לדרך החיבור שנבחרה. **דרישת המתאם מוצגת רק בחיבור
    * הישיר** — במרוחק אין שום תוכנה להתקין, ואמירה כזאת הייתה שולחת את
@@ -745,8 +818,15 @@
    */
   function applyModeUi() {
     const remote = Link.mode === 'remote';
-    document.body.dataset.connection = remote ? 'remote' : 'local';
-    if (el.howLocal) el.howLocal.classList.toggle('hidden', remote);
+    const phone = Link.mode === 'phone';
+    document.body.dataset.connection = Link.mode;
+    if (el.howLocal) el.howLocal.classList.toggle('hidden', remote || phone);
+    document.getElementById('phoneCard').classList.toggle('hidden', !phone);
+    phoneKey = '';
+    if (phone) {
+      clearLocalBanners();
+      loadPhoneNumber();
+    }
     if (el.howRemote) el.howRemote.classList.toggle('hidden', !remote);
     if (remote) {
       clearLocalBanners();
@@ -762,20 +842,24 @@
   /** המשתמש בחר דרך חיבור אחרת. */
   async function changeMode(wanted) {
     if (wanted === Link.mode) return;
-    document.getElementById('chooseLocal').disabled = true;
-    document.getElementById('chooseRemote').disabled = true;
+    const choices = ['chooseLocal', 'chooseRemote', 'choosePhone'].map(function (id) {
+      return document.getElementById(id);
+    });
+    choices.forEach(function (button) { button.disabled = true; });
+    const wasPhone = Link.mode === 'phone';
     try {
       await Link.setMode(wanted);
+      // בחיבור מרחוק אין פנייה למתאם, ולכן הטלפון משוחרר כבר עכשיו.
+      if (wasPhone && wanted === 'remote') await Companion.phone({ enabled: false }).catch(function () {});
       Otzaria.call('ui.showSuccess', {
         message: wanted === 'remote'
           ? 'עברתם לחיבור מרחוק. התחברו עם אותו קוד שבחרה החברותא.'
-          : 'עברתם לחיבור הישיר.',
+          : wanted === 'phone' ? 'עברתם לחיבור דרך הטלפון.' : 'עברתם לחיבור הישיר.',
       });
     } catch (e) {
       notifyError('החלפת דרך החיבור נכשלה: ' + (e && e.message ? e.message : ''));
     } finally {
-      document.getElementById('chooseLocal').disabled = false;
-      document.getElementById('chooseRemote').disabled = false;
+      choices.forEach(function (button) { button.disabled = false; });
       applyModeUi();
       await loadRoomLabel();
       refresh();
@@ -806,6 +890,7 @@
 
   function renderState(state) {
     renderReadiness(state);
+    renderPhone(state);
     el.deviceLabel.textContent = state.deviceName || '';
     renderDesk(state);
     if (!nameDirty && document.activeElement !== el.nameInput) {
@@ -844,7 +929,9 @@
       setHero(
         'waiting',
         'ממתין לחברותא',
-        waitingTooLong()
+        Link.mode === 'phone'
+          ? 'הסנכרון יתחיל כשתהיה שיחה בין הטלפונים. ראו את כרטיס הטלפון.'
+          : waitingTooLong()
           ? diagnoseEmptyWait(state)
           : 'אתם מחוברים לקוד. ברגע שהצד השני יקליד אצלו את אותו קוד, מקום הלימוד יסתנכרן.'
       );
@@ -857,7 +944,7 @@
         (state.remote.fromName ? ' (' + state.remote.fromName + ')' : '')
       : '—';
 
-    if (state.lanBound === false) {
+    if (state.lanBound === false && Link.mode !== 'phone') {
       banner(
         'lan',
         'error',
@@ -892,7 +979,7 @@
     // אינה עניין של תזמון. השוואת השורה הזאת בין שני המחשבים היא הבדיקה
     // המהירה ביותר ל"האם הם בכלל על אותה רשת", ובלעדיה צריך לפתוח קובץ
     // יומן בשני המחשבים כדי לענות על השאלה הבסיסית הזאת.
-    if (paired && peers.length === 0 && waitingTooLong()) {
+    if (paired && peers.length === 0 && waitingTooLong() && Link.mode !== 'phone') {
       banner(
         'links',
         '',
@@ -921,7 +1008,7 @@
     // ברשימה. הודעות החברותא הן תעבורה נכנסת שלא ביקשנו, ו-Windows חוסם
     // אותה כברירת מחדל — כולל כשההיתר ניתן ל"רשתות פרטיות" בלבד והרשת
     // הנוכחית מסומנת ציבורית.
-    if (paired && peers.length === 0 && state.firewallRule === false) {
+    if (paired && peers.length === 0 && state.firewallRule === false && Link.mode !== 'phone') {
       banner(
         'firewall',
         '',
@@ -1117,7 +1204,8 @@
         clearBanner('companion');
         // אמירת הקוד מנקה את מצב החדר במתאם כשהוא היה בחדר אחר, ולכן
         // המצב נקרא מחדש ולא מוצג זה שנקרא לפניה.
-        if (await assertRoom(state)) state = await Link.api.hello();
+        const roomSet = await assertRoom(state);
+        if (await assertPhone(state) || roomSet) state = await Link.api.hello();
         renderState(state);
         // פעם אחת לכל חיבור למתאם: הרישום אינו משתנה מעצמו, ואין טעם
         // לתחקר אותו בכל רענון.
@@ -1581,7 +1669,11 @@
     button.disabled = true;
     try { await refresh(); } finally { button.disabled = false; }
   });
-  ['Remote', 'Local'].forEach(function (choice) {
+  on(document.getElementById('phoneDialButton'), 'click', dialPartner);
+  on(phoneNumber, 'keydown', function (event) {
+    if (event.key === 'Enter') dialPartner();
+  });
+  ['Remote', 'Local', 'Phone'].forEach(function (choice) {
     on(document.getElementById('choose' + choice), 'click', async function () {
       await changeMode(choice.toLowerCase());
       showScreen('connection');
@@ -1606,7 +1698,7 @@
     status.textContent = 'ממתין לאישור השליחה באוצריא…';
     try {
       const res = await Otzaria.call('feedback.report', {
-        details: details + '\n\nדרך החיבור: ' + (Link.mode === 'remote' ? 'מרחוק' : 'מתאם'),
+        details: details + '\n\nדרך החיבור: ' + ({ remote: 'מרחוק', phone: 'טלפון' }[Link.mode] || 'מתאם'),
         reportType: 'bug',
       });
       if (!res || !res.success) throw new Error(res && res.error && res.error.message || 'שליחת הדיווח נכשלה');

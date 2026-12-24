@@ -135,6 +135,14 @@ Section "מתאם חברותא (חובה)" SecMain
 
   SetOutPath "$INSTDIR"
   File "${DistDir}\${MyAppExeName}"
+  !ifdef PhoneBridge
+    ; תיקייה משלו: Windows רושם את כולה כאפליקציה, כדי לתת גישה לשיחות.
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /f /im ChavrutaPhoneBridge.exe'
+    Pop $0
+    SetOutPath "$INSTDIR\phone"
+    File "${DistDir}\phone\ChavrutaPhoneBridge.exe"
+    SetOutPath "$INSTDIR"
+  !endif
   ; האייקון מותקן גם לצד התוכנה: המתאם הוא תוצר של dart compile, שאינו יודע
   ; להטביע אייקון, ולכן קיצור דרך או רשומת הסרה שמצביעים אליו היו מקבלים את
   ; סמל ברירת המחדל של Windows.
@@ -338,6 +346,16 @@ Section "Uninstall"
   DeleteRegValue HKCU "${StateKey}" "InstallDir"
   DeleteRegKey /ifempty HKCU "${StateKey}"
 
+  ${If} ${FileExists} "$INSTDIR\phone\ChavrutaPhoneBridge.exe"
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /f /im ChavrutaPhoneBridge.exe'
+    Pop $0
+    nsExec::Exec '"$INSTDIR\phone\ChavrutaPhoneBridge.exe" --unregister'
+    Pop $0
+    Delete "$INSTDIR\phone\ChavrutaPhoneBridge.exe"
+    Delete "$INSTDIR\phone\AppxManifest.xml"
+    Delete "$INSTDIR\phone\logo.png"
+    RMDir "$INSTDIR\phone"
+  ${EndIf}
   Delete "$INSTDIR\${MyAppExeName}"
   Delete "$INSTDIR\chavruta.ico"
   Delete "$INSTDIR\fw-add.cmd"

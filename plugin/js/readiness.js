@@ -62,9 +62,9 @@ const Readiness = (function () {
     const localChecks = checks(local, owner);
     localChecks.push({ label: 'גרסת התוסף', kind: local.pluginVersion ? 'ok' : 'unknown',
       text: local.pluginVersion || 'לא ידועה' });
-    const connected = mode === 'remote' ? state && state.relay && state.relay.state === 'online'
+    const connected = mode === 'phone' ? state && state.phone && state.phone.peer : mode === 'remote' ? state && state.relay && state.relay.state === 'online'
       : state && state.lanBound === true && (!Array.isArray(state.links) || state.links.some(function (l) { return l.sending !== false; }));
-    localChecks.push({ label: mode === 'remote' ? 'שרת הממסר' : 'המתאם והקישור המקומי',
+    localChecks.push({ label: mode === 'phone' ? 'שיחת הטלפון' : mode === 'remote' ? 'שרת הממסר' : 'המתאם והקישור המקומי',
       kind: connected ? 'ok' : 'warning', text: connected ? 'זמין' : 'טרם אומת חיבור זמין' });
     const sides = [{ title: 'המחשב שלי', checks: localChecks }];
     const peers = state && Array.isArray(state.peers) ? state.peers : [];

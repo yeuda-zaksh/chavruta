@@ -148,6 +148,8 @@ class LocalApi {
           await _handleSettings(request);
         case 'POST /room':
           await _handleRoom(request);
+        case 'POST /phone':
+          await _handlePhone(request);
         case 'POST /name':
           await _handleName(request);
         case 'POST /engine/release':
@@ -585,6 +587,46 @@ class LocalApi {
   }
 
   /// מופע התוסף מודיע שהוא מפסיק לסנכרן, כדי שהמופע האחר ייכנס מיד.
+  /// `{enabled}` בוחר בטלפון, `{dial}` מחייג, ו-`{action}` פועל על השיחה.
+  /// מספר הטלפון אינו נכתב ללוג ואינו מוחזר.
+  Future<void> _handlePhone(HttpRequest request) async {
+    final body = await _readJsonBody(request);
+    final phone = hub.phone;
+    if (body is! Map || phone == null) {
+      await _respondJson(request, {
+        'error': 'phone is not available',
+      }, status: HttpStatus.badRequest);
+      return;
+    }
+    final enabled = body['enabled'];
+    final dial = body['dial'];
+    final action = body['action'];
+    if (enabled is bool) {
+      await hub.setUsePhone(enabled);
+    } else if (dial is String) {
+      final number = dial.replaceAll(RegExp(r'[\s\-()]'), '');
+      if (!RegExp(r'^\+?\d{3,15}$').hasMatch(number)) {
+        await _respondJson(request, {
+          'error': 'invalid phone number',
+        }, status: HttpStatus.badRequest);
+        return;
+      }
+      phone.dial(number);
+    } else if (action == 'use') {
+      phone.useCall();
+    } else if (action == 'hangup') {
+      phone.hangUp();
+    } else if (action == 'developer') {
+      phone.openDeveloperSettings();
+    } else {
+      await _respondJson(request, {
+        'error': 'enabled, dial or action is required',
+      }, status: HttpStatus.badRequest);
+      return;
+    }
+    await _respondJson(request, hub.snapshot());
+  }
+
   Future<void> _handleEngineRelease(HttpRequest request) async {
     final body = await _readJsonBody(request);
     final instance = body is Map ? body['instance'] : null;

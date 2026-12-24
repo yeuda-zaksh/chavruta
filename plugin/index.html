@@ -52,10 +52,15 @@
               <span class="mode-title">חיבור באמצעות מתאם</span>
               <span class="mode-text">בלוטות׳ או רשת מקומית</span>
             </button>
+            <button class="connection-choice" id="choosePhone" type="button">
+              <span class="choice-symbol" aria-hidden="true">☏</span>
+              <span class="mode-title">חיבור דרך הטלפון</span>
+              <span class="mode-text">בשיחה רגילה, בלי אינטרנט. דרך המתאם</span>
+            </button>
           </section>
           <section class="card" id="adapterDownload">
             <h2 class="card-title">מתאם על כל מחשב</h2>
-            <p class="hint">הורידו והתקינו את המתאם בשני המחשבים, ואז חברו ביניהם בבלוטות׳ או ברשת מקומית.</p>
+            <p class="hint">הורידו והתקינו את המתאם בשני המחשבים, ואז חברו ביניהם בבלוטות׳, ברשת מקומית או בשיחת טלפון.</p>
             <button class="btn btn-primary" id="downloadAdapter" type="button">הורדת המתאם מ־GitHub</button>
           </section>
           <section class="card" id="settingsCard">
@@ -121,6 +126,19 @@
           </section>
 
 
+          <section class="card hidden" id="phoneCard" aria-live="polite">
+            <h2 class="card-title" id="phoneTitle">מתחבר לטלפון…</h2>
+            <p class="hint" id="phoneText"></p>
+            <div class="pair-form hidden" id="phoneDial">
+              <label class="label" for="phoneNumber">הטלפון של החברותא</label>
+              <div class="field">
+                <input class="input" id="phoneNumber" type="tel" dir="ltr" autocomplete="off" />
+                <button class="btn btn-primary" id="phoneDialButton" type="button">חיוג</button>
+              </div>
+              <p class="hint">המספר נשמר במחשב הזה בלבד. השיחה עולה כמו כל שיחה מהטלפון.</p>
+            </div>
+            <div class="field" id="phoneActions"></div>
+          </section>
           <section class="card" id="readinessCard" aria-labelledby="readinessTitle">
             <div class="card-head">
               <h2 class="card-title" id="readinessTitle">בדיקת מוכנות בשני הצדדים</h2>
@@ -458,6 +476,7 @@
     <script src="js/remote/relay-transport.js"></script>
     <script src="js/remote/remote-link.js"></script>
     <script src="js/link.js"></script>
+    <script src="js/phone.js"></script>
     <script src="js/sync-engine.js"></script>
     <script src="js/app.js"></script>
   </body>

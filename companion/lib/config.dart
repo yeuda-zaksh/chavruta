@@ -43,6 +43,7 @@ class CompanionConfig {
     this.roomCode,
     this.syncLocation = true,
     this.closePolicy = ClosePolicy.ask,
+    this.usePhone = false,
     Directory? storageDir,
   }) : storageDir = storageDir ?? defaultStorageDir;
 
@@ -67,6 +68,9 @@ class CompanionConfig {
 
   /// מה לעשות כשהחברותא סוגרת ספר. ראו [ClosePolicy].
   ClosePolicy closePolicy;
+
+  /// האם החיבור לחברותא הוא דרך שיחת טלפון ולא דרך הרשת. ראו `PhoneLink`.
+  bool usePhone;
 
   /// התיקייה שבה יושב הקונפיג. פרמטר ולא קבוע גלובלי, כדי שבדיקות
   /// יוכלו לרוץ בתיקייה זמנית ולא לדרוך על הקונפיג של המשתמש.
@@ -202,6 +206,7 @@ class CompanionConfig {
                   : null,
               syncLocation: json['syncLocation'] != false,
               closePolicy: ClosePolicy.fromWire(json['closePolicy']),
+              usePhone: json['usePhone'] == true,
               storageDir: dir,
             );
           }
@@ -282,6 +287,7 @@ class CompanionConfig {
       if (isPaired) 'roomCode': roomCode,
       if (!syncLocation) 'syncLocation': false,
       if (closePolicy != ClosePolicy.ask) 'closePolicy': closePolicy.wire,
+      if (usePhone) 'usePhone': true,
     });
 
     // **שם הקובץ הזמני נושא את מזהה התהליך.** שני מופעי מתאם יכולים

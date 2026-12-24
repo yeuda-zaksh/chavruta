@@ -23,6 +23,14 @@ jobs:
           dart pub get
           dart analyze
 
+      # לפני בדיקות המתאם: אחת מהן מריצה שיחה מדומה דרך הגשר האמיתי.
+      - name: גשר הטלפון — קימפול ובדיקות
+        shell: pwsh
+        run: |
+          ./phone_bridge/build.ps1 -Output dist
+          $test = Start-Process dist/phone/ChavrutaPhoneBridge.exe --test -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw 'בדיקות גשר הטלפון נכשלו' }
+
       - name: המתאם — בדיקות
         working-directory: companion
         run: dart test
@@ -99,5 +107,6 @@ jobs:
           path: |
             dist/ChavrutaCompanion.exe
             dist/ChavrutaLauncher.exe
+            dist/phone/ChavrutaPhoneBridge.exe
             dist/*.otzplugin
           if-no-files-found: error

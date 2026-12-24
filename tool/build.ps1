@@ -108,6 +108,11 @@ else {
 
 # --- 3. התוסף -------------------------------------------------------------
 
+# גשר הטלפון. בלעדיו שאר דרכי החיבור עובדות, והתוסף אומר שהרכיב חסר.
+Step "בונה את גשר הטלפון"
+try { & (Join-Path $root "phone_bridge\build.ps1") -Output $distDir }
+catch { Write-Warning "גשר הטלפון לא נבנה: $_" }
+
 function Find-Otzaria {
   if ($Otzaria -ne "") {
     if (-not (Test-Path $Otzaria)) { throw "otzaria.exe לא נמצא בנתיב $Otzaria" }
@@ -193,6 +198,8 @@ else {
 
     if (Test-Path (Join-Path $distDir $launcherFile)) { $defs += "/DLauncherFile=$launcherFile" }
     else { Write-Warning "המשגר אינו ב-dist — המתקין ירשום את המתאם עצמו לעלייה, ויהיה חלון קונסולה." }
+
+    if (Test-Path (Join-Path $distDir "phone\ChavrutaPhoneBridge.exe")) { $defs += "/DPhoneBridge" }
 
     & $makensis /V2 @defs (Join-Path $root "installer\chavruta.nsi")
     Assert-LastExitCode "makensis"

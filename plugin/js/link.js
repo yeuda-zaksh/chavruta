@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * בחירת דרך החיבור: ישיר (בלוטות' / רשת מקומית, דרך המתאם) או מרוחק
- * (שרת relay, מתוך התוסף עצמו, בלי EXE).
+ * בחירת דרך החיבור: ישיר (בלוטות' / רשת מקומית, דרך המתאם), שיחת טלפון
+ * (גם היא דרך המתאם), או מרוחק (שרת relay, מתוך התוסף עצמו, בלי EXE).
  *
  * `Link.api` הוא תמיד אובייקט עם הממשק של `Companion`, ולכן המנוע
  * והלשונית אינם צריכים לדעת איזה חיבור נבחר.
@@ -22,7 +22,7 @@ const Link = (function () {
   let onChange = null;
 
   function normalize(value) {
-    return value === 'remote' ? 'remote' : 'local';
+    return value === 'remote' || value === 'phone' ? value : 'local';
   }
 
   /** גבול הזמן לקריאת הבחירה. ראו [readMode]. */

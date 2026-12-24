@@ -30,3 +30,12 @@ class TempConfig {
     }
   }
 }
+
+extension WithId on CompanionConfig {
+  CompanionConfig withId(String id) => CompanionConfig(
+    deviceId: id,
+    deviceName: deviceName,
+    roomCode: roomCode,
+    storageDir: storageDir,
+  );
+}
